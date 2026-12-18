@@ -1,13 +1,49 @@
-import { asyncHandler } from "../utils/asyncHandler.js";
+import {
+  and,
+  arrayOverlaps,
+  asc,
+  cosineDistance,
+  desc,
+  eq,
+  gt,
+  inArray,
+  isNotNull,
+  notInArray,
+} from "drizzle-orm";
 import { db } from "../db/db.js";
-import { product } from "../models/product.js";
-import { ApiError } from "../utils/ApiError.js";
-import type { actionEnum } from "../types/type.js";
-import { userActivity } from "../models/userActivity.js";
-import { ApiResponse } from "../utils/ApiResponse.js";
-import { and, desc, eq, inArray, notInArray, arrayOverlaps } from "drizzle-orm";
-import { geminiModel } from "../utils/gemini.js";
 import redis from "../db/redis.js";
+import { product, publicProductColumns } from "../models/product.js";
+import { userActivity } from "../models/userActivity.js";
+import type { actionEnum } from "../types/type.js";
+import { ApiError } from "../utils/ApiError.js";
+import { ApiResponse } from "../utils/ApiResponse.js";
+import { asyncHandler } from "../utils/asyncHandler.js";
+
+const ACTION_WEIGHTS: Record<actionEnum, number> = {
+  cart: 5,
+  wishlist: 3,
+  view: 1,
+};
+
+const computeWeightedVector = (
+  items: Array<{ embedding: number[]; weight: number }>,
+): number[] | null => {
+  if (items.length === 0) return null;
+  const dims = items[0]!.embedding.length;
+  const sum = new Array<number>(dims).fill(0);
+  let totalWeight = 0;
+
+  for (const { embedding, weight } of items) {
+    if (embedding.length !== dims) continue;
+    for (let i = 0; i < dims; i++) {
+      sum[i]! += embedding[i]! * weight;
+    }
+    totalWeight += weight;
+  }
+
+  if (totalWeight === 0) return null;
+  return sum.map((v) => v / totalWeight);
+};
 
 export const trackActivity = asyncHandler(async (req, res) => {
   const user = req.user;
@@ -23,6 +59,10 @@ export const trackActivity = asyncHandler(async (req, res) => {
     productId,
     actionType,
   });
+
+  if (actionType === "cart" || actionType === "wishlist") {
+    await redis.del(`recommendation:${user.id}`);
+  }
 
   res.json(new ApiResponse(200, null, "success"));
 });
@@ -48,115 +88,106 @@ export const getRecommendations = asyncHandler(async (req, res) => {
     .from(userActivity)
     .where(eq(userActivity.userId, user.id))
     .orderBy(desc(userActivity.createdAt))
-    .limit(10);
-  const viewedProductIds = activities
-    .map((a) => a.productId)
-    .filter((id): id is string => id !== null);
+    .limit(15);
+
+  const weightByProductId = new Map<string, number>();
+  for (const act of activities) {
+    if (!act.productId) continue;
+    const w = ACTION_WEIGHTS[act.actionType] ?? 1;
+    weightByProductId.set(
+      act.productId,
+      (weightByProductId.get(act.productId) ?? 0) + w,
+    );
+  }
+
+  const viewedProductIds = Array.from(weightByProductId.keys());
 
   if (viewedProductIds.length === 0) {
     const fallbackProducts = await db
-      .select()
+      .select(publicProductColumns)
       .from(product)
-      .where(eq(product.isActive, true))
+      .where(and(eq(product.isActive, true), gt(product.stock, 0)))
+      .orderBy(desc(product.createdAt))
       .limit(5);
+
+    await redis.set(
+      recommendationsKey,
+      JSON.stringify(fallbackProducts),
+      "EX",
+      1800,
+    );
     return res.json(
       new ApiResponse(200, fallbackProducts, "Fallback recommendations"),
     );
   }
 
-  const viewedProducts = await db
+  const interactedProducts = await db
     .select({
       id: product.id,
-      name: product.name,
       category: product.category,
+      embedding: product.embedding,
     })
     .from(product)
     .where(inArray(product.id, viewedProductIds));
 
-  const userCategories = [
-    ...new Set(viewedProducts.flatMap((p) => p.category || [])),
-  ];
-
-  if (userCategories.length === 0) {
-    const fallbackProducts = await db
-      .select()
-      .from(product)
-      .where(eq(product.isActive, true))
-      .limit(5);
-    return res.json(
-      new ApiResponse(200, fallbackProducts, "Fallback recommendations"),
-    );
-  }
-
-  // Optimized: Fetch full objects so we skip the final DB query
-  const candidateProducts = await db
-    .select()
-    .from(product)
-    .where(
-      and(
-        arrayOverlaps(product.category, userCategories),
-        eq(product.isActive, true),
-        notInArray(product.id, viewedProductIds),
-      ),
+  const weightedVectors = interactedProducts
+    .filter((p): p is typeof p & { embedding: number[] } =>
+      Array.isArray(p.embedding) && p.embedding.length > 0,
     )
-    .limit(30);
+    .map((p) => ({
+      embedding: p.embedding,
+      weight: weightByProductId.get(p.id) ?? 1,
+    }));
 
-  if (candidateProducts.length === 0) {
-    return res.json(
-      new ApiResponse(200, [], "No new recommendations available"),
-    );
+  const userVector = computeWeightedVector(weightedVectors);
+
+  let recommendations;
+
+  if (userVector) {
+    const distance = cosineDistance(product.embedding, userVector);
+    recommendations = await db
+      .select(publicProductColumns)
+      .from(product)
+      .where(
+        and(
+          eq(product.isActive, true),
+          gt(product.stock, 0),
+          isNotNull(product.embedding),
+          notInArray(product.id, viewedProductIds),
+        ),
+      )
+      .orderBy(asc(distance))
+      .limit(5);
+  } else {
+    // Graceful SQL fallback if products do not have embeddings backfilled yet
+    const userCategories = [
+      ...new Set(interactedProducts.flatMap((p) => p.category || [])),
+    ];
+
+    recommendations = await db
+      .select(publicProductColumns)
+      .from(product)
+      .where(
+        and(
+          eq(product.isActive, true),
+          gt(product.stock, 0),
+          notInArray(product.id, viewedProductIds),
+          ...(userCategories.length > 0
+            ? [arrayOverlaps(product.category, userCategories)]
+            : []),
+        ),
+      )
+      .orderBy(desc(product.createdAt))
+      .limit(5);
   }
-
-  // Optimized: Reduce token usage for Gemini by sending minimal payload
-  const candidatePayload = candidateProducts.map((p) => ({
-    id: p.id,
-    name: p.name,
-    desc: p.description ? p.description.substring(0, 100) : "",
-    price: p.price,
-  }));
-
-  const prompt = `
-        You are an expert E-commerce AI recommendation engine.
-        
-        The user has recently interacted with these products:
-        ${JSON.stringify(viewedProducts.map((p) => ({ name: p.name, category: p.category })))}
-        
-        Based on their interest, select exactly 5 best products from the following candidate list that the user is most likely to buy next:
-        ${JSON.stringify(candidatePayload)}
-        
-        Rules:
-        - Return ONLY a valid JSON array of the 5 recommended product IDs.
-        - Do not include markdown formatting like \`\`\`json. Just the raw array.
-        - Example format: ["id1", "id2", "id3", "id4", "id5"]
-    `;
-
-  const result = await geminiModel(prompt);
-
-  const cleanText = result?.replace(/```json|```/g, "").trim();
-
-  let recommendedIds: string[] = [];
-  try {
-    recommendedIds = JSON.parse(cleanText!);
-  } catch (error) {
-    console.error("Gemini JSON Parse Error:", cleanText);
-    throw new ApiError(500, "Failed to parse AI response");
-  }
-
-  if (!Array.isArray(recommendedIds) || recommendedIds.length === 0) {
-    return res.json(new ApiResponse(200, [], "No recommendations generated"));
-  }
-
-  // Optimized: No final DB query! Just filter candidates.
-  const recommendations = candidateProducts.filter((p) =>
-    recommendedIds.includes(p.id),
-  );
 
   await redis.set(
     recommendationsKey,
     JSON.stringify(recommendations),
     "EX",
-    300,
+    1800,
   );
+
   return res.json(
     new ApiResponse(
       200,

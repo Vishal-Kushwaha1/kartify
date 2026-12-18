@@ -8,6 +8,8 @@ import { product } from "../models/product.js";
 import { ApiResponse } from "../utils/ApiResponse.js";
 import { cart } from "../models/cart.js";
 import { cartItem } from "../models/cartItem.js";
+import { userActivity } from "../models/userActivity.js";
+import redis from "../db/redis.js";
 
 export const getWishlist = asyncHandler(async (req, res) => {
   const user = req.user as User;
@@ -55,6 +57,12 @@ export const addToWishlist = asyncHandler(async (req, res) => {
       productId,
     })
     .returning();
+
+  await redis.del(`recommendation:${user.id}`);
+  await db
+    .insert(userActivity)
+    .values({ userId: user.id, productId, actionType: "wishlist" })
+    .catch(() => {});
 
   res.json(new ApiResponse(200, newItem[0], "Added to wishlist"));
 });
@@ -111,6 +119,9 @@ export const moveToCart = asyncHandler(async (req, res) => {
   if (!productRow) {
     throw new ApiError(404, "Product not found");
   }
+  if (productRow.stock <= 0 || !productRow.isActive) {
+    throw new ApiError(400, "Product is currently out of stock");
+  }
 
   await dbPool.transaction(async (trx) => {
     const userCartRows = await trx
@@ -131,12 +142,29 @@ export const moveToCart = asyncHandler(async (req, res) => {
       throw new ApiError(500, "Failed to create cart");
     }
 
-    await trx.insert(cartItem).values({
-      cartId: userCartRow.id,
-      productId,
-      price: productRow.price,
-      quantity: 1,
-    });
+    const existingCartItem = await trx
+      .select()
+      .from(cartItem)
+      .where(
+        and(
+          eq(cartItem.cartId, userCartRow.id),
+          eq(cartItem.productId, productId),
+        ),
+      );
+
+    if (existingCartItem[0]) {
+      await trx
+        .update(cartItem)
+        .set({ quantity: existingCartItem[0].quantity + 1 })
+        .where(eq(cartItem.id, existingCartItem[0].id));
+    } else {
+      await trx.insert(cartItem).values({
+        cartId: userCartRow.id,
+        productId,
+        price: productRow.price,
+        quantity: 1,
+      });
+    }
 
     await trx
       .delete(wishlist)
@@ -145,5 +173,7 @@ export const moveToCart = asyncHandler(async (req, res) => {
       )
       .returning();
   });
+
+  await redis.del(`cart:${user.id}`);
   res.json(new ApiResponse(200, null, "Moved to cart"));
 });

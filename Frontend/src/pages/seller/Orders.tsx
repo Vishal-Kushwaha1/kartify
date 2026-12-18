@@ -26,7 +26,7 @@ const Orders = () => {
 
   useEffect(() => {
     fetchOrders();
-  }, []);
+  }, [fetchOrders]);
 
   const getStatusColor = (status: string) => {
     switch (status) {

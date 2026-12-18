@@ -1,4 +1,5 @@
-import { Link } from "react-router-dom";
+import { useCallback, useEffect, useMemo, useState } from "react";
+import { Link, useNavigate } from "react-router-dom";
 import { Button } from "@/components/ui/button";
 import {
   ShoppingCart,
@@ -7,7 +8,19 @@ import {
   ArrowRight,
   Zap,
   Gift,
+  Sparkles,
 } from "lucide-react";
+import { api } from "@/utils/Axios";
+import type { Product } from "@/types/type";
+import ProductCard from "@/components/ProductCard";
+import { useGetUserQuery } from "@/redux/user/userApi";
+import { useAddToCartMutation } from "@/redux/cart/cartApi";
+import {
+  useAddItemToWishlistMutation,
+  useFetchWishlistQuery,
+  useRemoveItemFromWishlistMutation,
+} from "@/redux/wishlist/wishlistApi";
+import { toast } from "sonner";
 
 const features = [
   {
@@ -46,6 +59,86 @@ const trendingCategories = [
 ];
 
 export const Home = () => {
+  const [featured, setFeatured] = useState<Product[]>([]);
+  const [loadingProducts, setLoadingProducts] = useState(true);
+  const [actionLoading, setActionLoading] = useState<string | null>(null);
+  const navigate = useNavigate();
+  const { data: user } = useGetUserQuery();
+  const [addToCart] = useAddToCartMutation();
+  const [addItemToWishlist] = useAddItemToWishlistMutation();
+  const [removeItemFromWishlist] = useRemoveItemFromWishlistMutation();
+  const { data: wishlistData } = useFetchWishlistQuery(undefined, {
+    skip: !user,
+  });
+
+  const wishlistIds = useMemo(
+    () => new Set(wishlistData?.map((item) => item.wishlist.productId) ?? []),
+    [wishlistData],
+  );
+
+  useEffect(() => {
+    const fetchFeatured = async () => {
+      try {
+        setLoadingProducts(true);
+        const res = await api.get("/products?page=1&limit=8&sort=random");
+        const data = res.data?.data ?? res.data;
+        setFeatured(data?.products || []);
+      } catch {
+        setFeatured([]);
+      } finally {
+        setLoadingProducts(false);
+      }
+    };
+    fetchFeatured();
+  }, []);
+
+  const handleShuffle = async () => {
+    try {
+      setLoadingProducts(true);
+      const res = await api.get("/products?page=1&limit=8&sort=random");
+      const data = res.data?.data ?? res.data;
+      setFeatured(data?.products || []);
+    } catch {
+      // ignore
+    } finally {
+      setLoadingProducts(false);
+    }
+  };
+
+  const handleAddToCart = useCallback(
+    async (e: React.MouseEvent, productId: string) => {
+      e.stopPropagation();
+      try {
+        setActionLoading(productId);
+        await addToCart(productId).unwrap();
+        toast.success("Item added to cart");
+      } catch {
+        toast.error("Failed to add item");
+      } finally {
+        setActionLoading(null);
+      }
+    },
+    [addToCart],
+  );
+
+  const handleWishlistToggle = useCallback(
+    async (e: React.MouseEvent, productId: string) => {
+      e.stopPropagation();
+      try {
+        if (wishlistIds.has(productId)) {
+          await removeItemFromWishlist(productId).unwrap();
+          toast.success("Removed from wishlist");
+        } else {
+          await addItemToWishlist(productId).unwrap();
+          toast.success("Item added to wishlist");
+        }
+      } catch {
+        toast.error("Wishlist error");
+      }
+    },
+    [wishlistIds, removeItemFromWishlist, addItemToWishlist],
+  );
+
   return (
     <div className="bg-background flex min-h-screen flex-col overflow-hidden">
       {/* Hero Section */}
@@ -119,7 +212,7 @@ export const Home = () => {
             {trendingCategories.map((cat) => (
               <Link
                 key={cat.name}
-                to={`/products`}
+                to={`/products?search=${encodeURIComponent(cat.name)}`}
                 className="group glass-card relative h-80 overflow-hidden rounded-3xl"
               >
                 <div className="absolute inset-0 z-10 bg-black/40 transition-colors group-hover:bg-black/20" />
@@ -139,6 +232,64 @@ export const Home = () => {
               </Link>
             ))}
           </div>
+        </div>
+      </section>
+
+      {/* Featured / New Arrivals */}
+      <section className="bg-background px-6 py-20">
+        <div className="mx-auto max-w-7xl">
+          <div className="mb-10 flex items-end justify-between">
+            <div>
+              <h2 className="mb-2 flex items-center gap-2 text-3xl font-bold tracking-tight">
+                Fresh Arrivals <Sparkles className="text-primary h-6 w-6" />
+              </h2>
+              <p className="text-muted-foreground">
+                Handpicked newest products across all categories.
+              </p>
+            </div>
+            <div className="flex items-center gap-2">
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={handleShuffle}
+                disabled={loadingProducts}
+                className="rounded-full"
+              >
+                Shuffle
+              </Button>
+              <Button variant="ghost" asChild>
+                <Link to="/products?sort=newest">
+                  Explore All <ArrowRight className="ml-1 h-4 w-4" />
+                </Link>
+              </Button>
+            </div>
+          </div>
+
+          {loadingProducts ? (
+            <div className="grid grid-cols-1 gap-6 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4">
+              {[1, 2, 3, 4].map((n) => (
+                <div key={n} className="space-y-3">
+                  <div className="bg-muted/60 h-64 w-full animate-pulse rounded-3xl" />
+                  <div className="bg-muted/60 h-4 w-3/4 animate-pulse rounded" />
+                  <div className="bg-muted/60 h-4 w-1/2 animate-pulse rounded" />
+                </div>
+              ))}
+            </div>
+          ) : featured.length > 0 ? (
+            <div className="grid grid-cols-1 gap-6 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4">
+              {featured.map((item) => (
+                <ProductCard
+                  key={item.id}
+                  item={item}
+                  wishlistIds={wishlistIds}
+                  actionLoading={actionLoading}
+                  onWishlistToggle={handleWishlistToggle}
+                  onAddToCart={handleAddToCart}
+                  navigate={navigate}
+                />
+              ))}
+            </div>
+          ) : null}
         </div>
       </section>
 

@@ -115,9 +115,12 @@ export const SellerSidebar = () => {
           <p className="text-primary/80 dark:text-primary/80 mt-1 mb-3 text-xs">
             Check our seller guidelines or contact support.
           </p>
-          <button className="bg-background text-foreground hover:bg-muted w-full rounded-md border py-1.5 text-xs font-medium shadow-sm transition-colors">
+          <Link
+            to="/seller/support"
+            className="bg-background text-foreground hover:bg-muted block w-full rounded-md border py-1.5 text-center text-xs font-medium shadow-sm transition-colors"
+          >
             Seller Support
-          </button>
+          </Link>
         </div>
 
         <Button

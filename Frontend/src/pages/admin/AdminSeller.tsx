@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
-import { useParams } from "react-router-dom";
+import { useNavigate, useParams } from "react-router-dom";
 import { api } from "@/utils/Axios.tsx";
 import { LoadingPage } from "@/components/LoadingPage.tsx";
 import type { Seller } from "@/types/type.ts";
@@ -17,6 +17,7 @@ import { toast } from "sonner";
 
 const AdminSeller = () => {
   const { id } = useParams<{ id: string }>();
+  const navigate = useNavigate();
   const [seller, setSeller] = useState<Seller | null>(null);
   const [loading, setLoading] = useState<boolean>(true);
   const [isProcessing, setIsProcessing] = useState<boolean>(false);
@@ -73,6 +74,25 @@ const AdminSeller = () => {
     }
   };
 
+  const handleReject = async () => {
+    if (!seller) return;
+    const reason = window.prompt(
+      "Optional reason for rejecting this seller application:",
+    );
+    if (reason === null) return;
+    try {
+      setIsProcessing(true);
+      await api.put(`/admin/seller/${seller.id}/reject`, { reason });
+      toast.success("Seller application rejected.");
+      navigate("/admin/pending");
+    } catch (error) {
+      console.error(error);
+      toast.error("Failed to reject seller.");
+    } finally {
+      setIsProcessing(false);
+    }
+  };
+
   if (loading) return <LoadingPage />;
   if (!seller) return <div className="p-6 text-center">Seller not found</div>;
 
@@ -110,14 +130,24 @@ const AdminSeller = () => {
           </Badge>
           <div className="ml-2 flex items-center gap-2 border-l pl-4">
             {!seller.isVerified && (
-              <Button
-                variant="default"
-                size="sm"
-                onClick={handleVerify}
-                disabled={isProcessing}
-              >
-                Verify
-              </Button>
+              <>
+                <Button
+                  variant="default"
+                  size="sm"
+                  onClick={handleVerify}
+                  disabled={isProcessing}
+                >
+                  Verify
+                </Button>
+                <Button
+                  variant="outline"
+                  size="sm"
+                  onClick={handleReject}
+                  disabled={isProcessing}
+                >
+                  Reject
+                </Button>
+              </>
             )}
             <Button
               variant={seller.isActive ? "destructive" : "default"}

@@ -85,6 +85,7 @@ export interface Order {
   paymentMethod: PaymentEnum;
   paymentId?: string | null;
   shipmentId?: string | null;
+  shipment?: Shipment | null;
   createdAt: string;
   updatedAt: string;
   items: OrderItem[];

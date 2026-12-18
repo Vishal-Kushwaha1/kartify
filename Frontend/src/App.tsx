@@ -2,6 +2,7 @@ import { lazy, Suspense } from "react";
 import { Routes, Route, Outlet, Navigate } from "react-router-dom";
 import { Navbar } from "@/components/Navbar";
 import { Footer } from "@/components/Footer";
+import { AiChatbot } from "@/components/AiChatbot";
 import RoleRoute from "./components/RoleRoute";
 import { useGetUserQuery } from "./redux/user/userApi";
 import RootRedirect from "./components/RootRedirect";
@@ -9,6 +10,9 @@ import RootRedirect from "./components/RootRedirect";
 // Unprotected
 const Products = lazy(() => import("@/pages/Products"));
 const ProductDetailPage = lazy(() => import("@/pages/ProductDetailPage"));
+const Compare = lazy(() => import("@/pages/Compare"));
+const InfoPage = lazy(() => import("@/pages/InfoPage"));
+const NotFound = lazy(() => import("@/pages/NotFound"));
 
 // Auth
 const Login = lazy(() => import("@/pages/Login"));
@@ -25,6 +29,7 @@ const AddAddressPage = lazy(() => import("@/pages/AddAddressPage"));
 const Checkout = lazy(() => import("@/pages/Checkout"));
 const OrderSuccess = lazy(() => import("@/pages/OrderSuccess"));
 const ApplyForSeller = lazy(() => import("@/pages/ApplyForSeller"));
+const Support = lazy(() => import("@/pages/Support"));
 
 // Seller protected
 const SellerRoutes = lazy(() => import("@/pages/seller/SellerRoutes"));
@@ -39,6 +44,7 @@ const MainLayout = () => {
         <Outlet />
       </main>
       <Footer />
+      <AiChatbot />
     </div>
   );
 };
@@ -61,6 +67,10 @@ export const App = () => {
           <Route path="/" element={<RootRedirect />} />
           <Route path="/products" element={<Products />} />
           <Route path="/products/:id" element={<ProductDetailPage />} />
+          <Route path="/compare" element={<Compare />} />
+          <Route path="/faq" element={<InfoPage type="faq" />} />
+          <Route path="/privacy" element={<InfoPage type="privacy" />} />
+          <Route path="/terms" element={<InfoPage type="terms" />} />
 
           <Route
             path="/login"
@@ -86,6 +96,7 @@ export const App = () => {
             <Route path="/checkout" element={<Checkout />} />
             <Route path="/order-success" element={<OrderSuccess />} />
             <Route path="/apply" element={<ApplyForSeller />} />
+            <Route path="/support" element={<Support />} />
           </Route>
         </Route>
 
@@ -101,7 +112,7 @@ export const App = () => {
           <Route path="/admin/*" element={<AdminRoutes />} />
         </Route>
 
-        <Route path="*" element={<h2>Page Not Found</h2>} />
+        <Route path="*" element={<NotFound />} />
       </Routes>
     </Suspense>
   );

@@ -67,12 +67,36 @@ export const Navbar = () => {
           </span>
         </Link>
 
+        {/* Center quick nav */}
+        <nav className="hidden items-center gap-6 text-sm font-medium md:flex">
+          <Link
+            to="/products"
+            className="text-muted-foreground hover:text-primary transition-colors"
+          >
+            Shop
+          </Link>
+          <Link
+            to="/compare"
+            className="text-muted-foreground hover:text-primary transition-colors"
+          >
+            Compare
+          </Link>
+          {user && (
+            <Link
+              to="/support"
+              className="text-muted-foreground hover:text-primary transition-colors"
+            >
+              Support
+            </Link>
+          )}
+        </nav>
+
         {/* Right actions */}
         <div className="flex items-center gap-1 sm:gap-2">
           <Button
             variant="ghost"
             size="icon"
-            className="text-muted-foreground hover:text-foreground hidden rounded-full sm:inline-flex"
+            className="text-muted-foreground hover:text-foreground inline-flex rounded-full"
             onClick={() => setSearchOpen(true)}
           >
             <Search className="h-4 w-4" />

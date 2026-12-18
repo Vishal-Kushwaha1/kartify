@@ -1,5 +1,6 @@
 import { createApi, fetchBaseQuery } from "@reduxjs/toolkit/query/react";
 import type { WishlistItem } from "@/types/type";
+import { cartApi } from "../cart/cartApi";
 
 export const wishlistApi = createApi({
   baseQuery: fetchBaseQuery({
@@ -36,6 +37,14 @@ export const wishlistApi = createApi({
         body: { productId },
       }),
       invalidatesTags: ["Wishlist"],
+      async onQueryStarted(_arg, { dispatch, queryFulfilled }) {
+        try {
+          await queryFulfilled;
+          dispatch(cartApi.util.invalidateTags(["Cart"]));
+        } catch {
+          // ignore if mutation failed
+        }
+      },
     }),
   }),
 });

@@ -11,6 +11,7 @@ const EditProduct = lazy(() => import("@/pages/seller/EditProduct"));
 const Order = lazy(() => import("@/pages/seller/Order"));
 const Orders = lazy(() => import("@/pages/seller/Orders"));
 const Store = lazy(() => import("@/pages/seller/Store"));
+const Support = lazy(() => import("@/pages/Support"));
 
 // Layout wrapper for Seller section
 const SellerLayout = () => {
@@ -74,6 +75,7 @@ export const SellerRoutes = () => {
         <Route path="orders" element={<Orders />} />
         <Route path="orders/:id" element={<Order />} />
         <Route path="store" element={<Store />} />
+        <Route path="support" element={<Support />} />
         {/* Fallback for undefined seller routes */}
         <Route path="*" element={<SellerDashboard />} />
       </Route>

@@ -12,16 +12,19 @@ import {
   getAllProducts,
   getAllProductsOfSeller,
   getProductById,
+  getProductCategories,
   getSellerProductById,
   searchProducts,
   toggleProduct,
   updateProduct,
+  updateProductStock,
 } from "../controllers/product.js";
 import { upload } from "../utils/multer.js";
 
 const router = express.Router();
 
 router.get("/", getAllProducts);
+router.get("/categories", getProductCategories);
 router.get("/search", searchProducts);
 
 // Seller routes MUST come before the dynamic /:id route
@@ -55,6 +58,7 @@ router.patch(
   updateProduct,
 );
 router.patch("/:id/toggle", attachProduct, isProductOwner, toggleProduct);
+router.patch("/:id/stock", attachProduct, isProductOwner, updateProductStock);
 router.delete("/:id", attachProduct, isProductOwner, deleteProduct);
 
 export default router;

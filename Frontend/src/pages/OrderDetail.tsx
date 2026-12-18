@@ -5,9 +5,20 @@ import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Separator } from "@/components/ui/separator";
 import type { Order, OrderItem } from "@/types/type";
 import { api } from "@/utils/Axios";
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { useNavigate, useParams } from "react-router-dom";
-import { Package, CreditCard, ArrowLeft, Calendar, Hash } from "lucide-react";
+import {
+  Package,
+  CreditCard,
+  ArrowLeft,
+  Calendar,
+  Hash,
+  Truck,
+  CheckCircle2,
+  XCircle,
+  Printer,
+} from "lucide-react";
+import { toast } from "sonner";
 
 const statusConfig: Record<string, { label: string; className: string }> = {
   pending: {
@@ -59,23 +70,111 @@ export const OrderDetail = () => {
   const navigate = useNavigate();
   const [order, setOrder] = useState<Order | null>(null);
   const [loading, setLoading] = useState<boolean>(false);
+  const [cancelling, setCancelling] = useState<boolean>(false);
+
+  const fetchOrder = useCallback(async () => {
+    try {
+      setLoading(true);
+      const result = await api.get(`/order/${orderId}`, {
+        withCredentials: true,
+      });
+      setOrder(result.data.data);
+    } catch {
+      navigate("/orders");
+    } finally {
+      setLoading(false);
+    }
+  }, [orderId, navigate]);
 
   useEffect(() => {
-    const fetchOrder = async () => {
-      try {
-        setLoading(true);
-        const result = await api.get(`/order/${orderId}`, {
-          withCredentials: true,
-        });
-        setOrder(result.data.data);
-      } catch {
-        navigate("/orders");
-      } finally {
-        setLoading(false);
-      }
-    };
     fetchOrder();
-  }, [orderId, navigate]);
+  }, [fetchOrder]);
+
+  const handlePrintInvoice = () => {
+    if (!order) return;
+    const shortId = order.id.slice(0, 8).toUpperCase();
+    const itemTotal = order.items?.reduce(
+      (sum, item) => sum + Number(item.price) * item.quantity,
+      0,
+    );
+    const deliveryFee = itemTotal > 400 ? 0 : 60;
+    const gst = Number((itemTotal * 0.18).toFixed(2));
+    const rowsHtml = (order.items || [])
+      .map(
+        (item) => `
+      <tr>
+        <td style="padding:8px;border-bottom:1px solid #e4e4e7;">${item.product?.name || "Product"}</td>
+        <td style="padding:8px;border-bottom:1px solid #e4e4e7;text-align:center;">${item.quantity}</td>
+        <td style="padding:8px;border-bottom:1px solid #e4e4e7;text-align:right;">₹${Number(item.price).toLocaleString("en-IN")}</td>
+        <td style="padding:8px;border-bottom:1px solid #e4e4e7;text-align:right;">₹${(Number(item.price) * item.quantity).toLocaleString("en-IN")}</td>
+      </tr>`,
+      )
+      .join("");
+
+    const win = window.open("", "_blank", "width=800,height=700");
+    if (!win) {
+      toast.error("Please allow popups to download/print invoice");
+      return;
+    }
+    win.document.write(`
+      <html>
+        <head><title>Kartify Invoice #${shortId}</title></head>
+        <body style="font-family:sans-serif;padding:32px;color:#18181b;max-width:720px;margin:auto;">
+          <div style="display:flex;justify-content:space-between;align-items:center;border-bottom:2px solid #D85A30;padding-bottom:16px;margin-bottom:24px;">
+            <div>
+              <h1 style="margin:0;color:#D85A30;">Kartify</h1>
+              <p style="margin:4px 0 0;font-size:12px;color:#71717a;">Tax Invoice</p>
+            </div>
+            <div style="text-align:right;font-size:13px;">
+              <div><strong>Order #:</strong> ${shortId}</div>
+              <div><strong>Date:</strong> ${formatDate(order.createdAt)}</div>
+              <div><strong>Status:</strong> ${order.status.toUpperCase()}</div>
+            </div>
+          </div>
+          <table style="width:100%;border-collapse:collapse;font-size:14px;margin-bottom:24px;">
+            <thead>
+              <tr style="background:#f4f4f5;">
+                <th style="padding:8px;text-align:left;">Item</th>
+                <th style="padding:8px;text-align:center;">Qty</th>
+                <th style="padding:8px;text-align:right;">Price</th>
+                <th style="padding:8px;text-align:right;">Amount</th>
+              </tr>
+            </thead>
+            <tbody>${rowsHtml}</tbody>
+          </table>
+          <div style="margin-left:auto;max-width:260px;font-size:14px;">
+            <div style="display:flex;justify-content:space-between;margin-bottom:6px;"><span>Items Total:</span><span>₹${itemTotal.toLocaleString("en-IN")}</span></div>
+            <div style="display:flex;justify-content:space-between;margin-bottom:6px;"><span>GST (18%):</span><span>₹${gst.toLocaleString("en-IN")}</span></div>
+            <div style="display:flex;justify-content:space-between;margin-bottom:10px;"><span>Delivery:</span><span>${deliveryFee === 0 ? "FREE" : `₹${deliveryFee}`}</span></div>
+            <div style="display:flex;justify-content:space-between;font-weight:bold;font-size:16px;border-top:1px solid #d4d4d8;padding-top:8px;"><span>Total:</span><span>₹${Number(order.totalAmount).toLocaleString("en-IN")}</span></div>
+          </div>
+          <script>window.onload = () => { window.print(); }</script>
+        </body>
+      </html>
+    `);
+    win.document.close();
+  };
+
+  const handleCancelOrder = async () => {
+    if (!order) return;
+    try {
+      setCancelling(true);
+      await api.post(
+        "/order/cancel",
+        { orderId: order.id },
+        { withCredentials: true },
+      );
+      toast.success("Order cancelled successfully");
+      fetchOrder();
+    } catch (error: unknown) {
+      const msg =
+        (error as { response?: { data?: { message?: string } } })?.response
+          ?.data?.message || "Failed to cancel order";
+      toast.error(msg);
+    } finally {
+      setCancelling(false);
+    }
+  };
 
   if (loading) return <LoadingPage />;
   if (!order) return null;
@@ -92,32 +191,67 @@ export const OrderDetail = () => {
   const deliveryFee = itemTotal > 400 ? 0 : 60;
   const gst = Number((itemTotal * 0.18).toFixed(2));
 
+  const trackingSteps = [
+    { key: "confirmed", label: "Confirmed" },
+    { key: "processing", label: "Processing" },
+    { key: "shipped", label: "Shipped" },
+    { key: "in_transit", label: "In Transit" },
+    { key: "delivered", label: "Delivered" },
+  ];
+  const currentStepIndex = trackingSteps.findIndex(
+    (s) => s.key === order.status,
+  );
+  const isCancelledOrReturned =
+    order.status === "cancelled" || order.status === "returned";
+  const canCancel =
+    order.status === "pending" ||
+    order.status === "confirmed" ||
+    order.status === "processing";
+
   return (
     <div className="bg-muted/40 min-h-screen px-4 py-10 sm:px-6">
       <div className="mx-auto max-w-3xl space-y-6">
         {/* Header */}
-        <div className="flex items-center gap-4">
-          <Button
-            variant="ghost"
-            size="icon"
-            onClick={() => navigate("/orders")}
-            className="rounded-full"
-          >
-            <ArrowLeft className="h-4 w-4" />
-          </Button>
-          <div>
-            <h1 className="text-foreground text-2xl font-bold">
-              Order Details
-            </h1>
-            <p className="text-muted-foreground font-mono text-xs">
-              #{order.id.slice(0, 8).toUpperCase()}
-            </p>
+        <div className="flex items-center justify-between gap-4">
+          <div className="flex items-center gap-4">
+            <Button
+              variant="ghost"
+              size="icon"
+              onClick={() => navigate("/orders")}
+              className="rounded-full"
+            >
+              <ArrowLeft className="h-4 w-4" />
+            </Button>
+            <div>
+              <h1 className="text-foreground text-2xl font-bold">
+                Order Details
+              </h1>
+              <p className="text-muted-foreground font-mono text-xs">
+                #{order.id.slice(0, 8).toUpperCase()}
+              </p>
+            </div>
+          </div>
+
+          <div className="flex items-center gap-2">
+            <Button variant="outline" size="sm" onClick={handlePrintInvoice}>
+              <Printer className="mr-1.5 h-4 w-4" /> Invoice
+            </Button>
+            {canCancel && (
+              <Button
+                variant="destructive"
+                size="sm"
+                disabled={cancelling}
+                onClick={handleCancelOrder}
+              >
+                {cancelling ? "Cancelling..." : "Cancel Order"}
+              </Button>
+            )}
           </div>
         </div>
 
-        {/* Status Card */}
+        {/* Status & Shipment Tracking Card */}
         <Card className="bg-background rounded-xl border">
-          <CardContent className="p-6">
+          <CardContent className="space-y-6 p-6">
             <div className="flex items-center justify-between">
               <div className="space-y-1">
                 <p className="text-muted-foreground text-xs">Order Status</p>
@@ -137,6 +271,65 @@ export const OrderDetail = () => {
                 </p>
               </div>
             </div>
+
+            {isCancelledOrReturned ? (
+              <div className="flex items-center gap-3 rounded-lg border border-red-200 bg-red-50 p-3 text-red-700 dark:border-red-900/50 dark:bg-red-950/30 dark:text-red-400">
+                <XCircle className="h-5 w-5 shrink-0" />
+                <p className="text-sm font-medium">
+                  This order has been {order.status}.
+                </p>
+              </div>
+            ) : (
+              <div className="space-y-3 pt-2">
+                <div className="flex items-center justify-between text-xs">
+                  <span className="text-muted-foreground flex items-center gap-1.5 font-medium">
+                    <Truck className="h-3.5 w-3.5" /> Shipment Progress
+                  </span>
+                  {(order.shipment?.trackingNumber || order.shipmentId) && (
+                    <span className="font-mono font-semibold">
+                      Tracking:{" "}
+                      {order.shipment?.trackingNumber || order.shipmentId}
+                    </span>
+                  )}
+                </div>
+
+                <div className="grid grid-cols-5 gap-2">
+                  {trackingSteps.map((step, idx) => {
+                    const completed =
+                      currentStepIndex >= idx || order.status === "delivered";
+                    return (
+                      <div
+                        key={step.key}
+                        className="flex flex-col items-center gap-1.5 text-center"
+                      >
+                        <div
+                          className={`flex h-7 w-7 items-center justify-center rounded-full border text-xs font-semibold transition-colors ${
+                            completed
+                              ? "border-primary bg-primary text-primary-foreground"
+                              : "border-border bg-muted text-muted-foreground"
+                          }`}
+                        >
+                          {completed ? (
+                            <CheckCircle2 className="h-4 w-4" />
+                          ) : (
+                            idx + 1
+                          )}
+                        </div>
+                        <span
+                          className={`text-[11px] font-medium ${
+                            completed
+                              ? "text-foreground"
+                              : "text-muted-foreground"
+                          }`}
+                        >
+                          {step.label}
+                        </span>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
           </CardContent>
         </Card>
 

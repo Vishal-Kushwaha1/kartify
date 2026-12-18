@@ -4,6 +4,7 @@ import { cartItem } from "../models/cartItem.js";
 import type { CartType } from "../types/type.js";
 import { asyncHandler } from "../utils/asyncHandler.js";
 import { product } from "../models/product.js";
+import { userActivity } from "../models/userActivity.js";
 import { ApiError } from "../utils/ApiError.js";
 import { ApiResponse } from "../utils/ApiResponse.js";
 import redis from "../db/redis.js";
@@ -82,7 +83,11 @@ export const addToCart = asyncHandler(async (req, res) => {
     }
   });
 
-  await redis.del(`cart:${user.id}`);
+  await redis.del(`cart:${user.id}`, `recommendation:${user.id}`);
+  await db
+    .insert(userActivity)
+    .values({ userId: user.id, productId, actionType: "cart" })
+    .catch(() => {});
   return res.json(new ApiResponse(200, null, "Item added to cart"));
 });
 

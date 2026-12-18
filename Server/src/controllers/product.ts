@@ -1,7 +1,21 @@
-import { and, arrayContains, asc, count, eq, ilike, or } from "drizzle-orm";
+import {
+  and,
+  arrayContains,
+  asc,
+  count,
+  desc,
+  eq,
+  gt,
+  gte,
+  ilike,
+  lte,
+  or,
+  sql,
+} from "drizzle-orm";
 import { db } from "../db/db.js";
-import { product } from "../models/product.js";
+import { product, publicProductColumns } from "../models/product.js";
 import { seller } from "../models/seller.js";
+import { generateProductEmbedding } from "../utils/gemini.js";
 import { ApiError } from "../utils/ApiError.js";
 import { ApiResponse } from "../utils/ApiResponse.js";
 import { asyncHandler } from "../utils/asyncHandler.js";
@@ -9,6 +23,24 @@ import type { User } from "../utils/auth.js";
 import { uploadOnCloudinary } from "../utils/cloudinary.js";
 import Fuse from "fuse.js";
 import redis from "../db/redis.js";
+
+const invalidateProductCache = async (
+  productId?: string,
+  sellerUserId?: string,
+) => {
+  const keysToDelete: string[] = [];
+  if (productId) keysToDelete.push(`product:${productId}`);
+  if (sellerUserId) {
+    keysToDelete.push(`seller:${sellerUserId}:products`);
+    if (productId) keysToDelete.push(`seller:${sellerUserId}:product:${productId}`);
+  }
+  const pageKeys = await redis.keys("products:page:*");
+  const searchKeys = await redis.keys("products:search:*");
+  keysToDelete.push(...pageKeys, ...searchKeys, "products:categories");
+  if (keysToDelete.length > 0) {
+    await redis.del(...keysToDelete);
+  }
+};
 
 export const createProduct = asyncHandler(async (req, res) => {
   const user = req.user as User;
@@ -49,6 +81,13 @@ export const createProduct = asyncHandler(async (req, res) => {
     throw new ApiError(500, "Some images failed to upload");
   }
 
+  const categoryList = Array.isArray(category) ? category : [];
+  const embedding = await generateProductEmbedding({
+    name,
+    description: description || "",
+    category: categoryList,
+  });
+
   const newProduct = await db
     .insert(product)
     .values({
@@ -56,22 +95,20 @@ export const createProduct = asyncHandler(async (req, res) => {
       description: description || "",
       price: Number(price),
       stock: stock ? Number(stock) : 0,
-      category: Array.isArray(category) ? category : [],
+      category: categoryList,
       image: imageUrls || [],
       isActive: true,
+      embedding,
       sellerId: sellerData[0].id,
       userId: user.id,
     })
-    .returning();
+    .returning(publicProductColumns);
 
   if (!newProduct || !newProduct[0]) {
     throw new ApiError(500, "DB error");
   }
 
-  const keys = await redis.keys("products:page:*");
-  if (keys.length > 0) {
-    await redis.del(...keys);
-  }
+  await invalidateProductCache(newProduct[0].id, user.id);
   return res
     .status(201)
     .json(new ApiResponse(201, newProduct[0], "Product created successfully"));
@@ -124,81 +161,191 @@ export const updateProduct = asyncHandler(async (req, res) => {
     throw new ApiError(400, "No filed to update");
   }
 
+  if (name || description || category) {
+    const current = req.product;
+    const embedding = await generateProductEmbedding({
+      name: name ?? current?.name ?? "",
+      description: description ?? current?.description ?? "",
+      category: updates.category ?? current?.category ?? [],
+    });
+    if (embedding) {
+      updates.embedding = embedding;
+    }
+  }
+
   const updatedProduct = await db
     .update(product)
     .set(updates)
     .where(eq(product.id, id))
-    .returning();
+    .returning(publicProductColumns);
 
   if (!updatedProduct[0]) {
     throw new ApiError(500, "Failed to update product");
   }
-  await redis.del(`product:${id}`);
-  const keys = await redis.keys("products:page:*");
-  if (keys.length > 0) {
-    await redis.del(...keys);
-  }
+  await invalidateProductCache(id, req.user?.id);
   return res.json(
     new ApiResponse(201, updatedProduct[0], "Product updated successfully"),
   );
 });
 
 export const getAllProducts = asyncHandler(async (req, res) => {
-  const page = Number(req.query.page) || 1;
-  const limit = Number(req.query.limit) || 20;
-  const search = req.query.search;
+  const page = Math.max(Number(req.query.page) || 1, 1);
+  const limit = Math.max(Number(req.query.limit) || 20, 1);
+  const search = (req.query.search as string | undefined)?.trim();
+  const category = (req.query.category as string | undefined)?.trim();
+  const minPrice = req.query.minPrice ? Number(req.query.minPrice) : undefined;
+  const maxPrice = req.query.maxPrice ? Number(req.query.maxPrice) : undefined;
+  const inStock = req.query.inStock === "true";
+  const sort = (req.query.sort as string | undefined) || "newest";
   const skip = (page - 1) * limit;
 
-  if (search) {
-    const totalProducts = await db.select().from(product);
-    const fuse = new Fuse(totalProducts, {
-      keys: ["name", "description", "category"],
-      threshold: 0.4,
-    });
-    const result = await fuse.search(search as string, { limit: 20 });
-    if (!result) {
-      return res.json(new ApiResponse(201, [], "No product found"));
-    }
-    const products = result.map((r) => r.item);
-    const responseData = {
-      products: products,
-      totalPages: 1,
-      currentPage: Number(1),
-      totalProducts: totalProducts.length,
-    };
-    return res.json(new ApiResponse(200, responseData, "Product fetched"));
-  } else {
-    const cacheKey = `products:page:${page}`;
+  const hasDynamicFilters =
+    Boolean(search) ||
+    Boolean(category) ||
+    minPrice !== undefined ||
+    maxPrice !== undefined ||
+    inStock ||
+    sort !== "newest";
+
+  if (!hasDynamicFilters) {
+    const cacheKey = `products:page:${page}:${limit}`;
     const cached = await redis.get(cacheKey);
     if (cached) {
       return res.json(
         new ApiResponse(200, JSON.parse(cached), "Product Fetched"),
       );
     }
-    const totalProducts = await db
-      .select({ value: count(product.id) })
-      .from(product);
-    const totalCount = Number(totalProducts[0]?.value);
-    const totalPages = Math.ceil(totalCount / limit);
+  }
 
-    const allProducts = await db
-      .select()
-      .from(product)
-      .orderBy(asc(product.id))
-      .limit(limit)
-      .offset(skip);
-    if (!allProducts[0] && totalCount > 0) {
-      return res.json(new ApiResponse(201, [], "No product found"));
+  const conditions = [eq(product.isActive, true)];
+  if (category && category !== "all") {
+    conditions.push(arrayContains(product.category, [category]));
+  }
+  if (minPrice !== undefined && !Number.isNaN(minPrice)) {
+    conditions.push(gte(product.price, minPrice));
+  }
+  if (maxPrice !== undefined && !Number.isNaN(maxPrice)) {
+    conditions.push(lte(product.price, maxPrice));
+  }
+  if (inStock) {
+    conditions.push(gt(product.stock, 0));
+  }
+
+  const whereClause = and(...conditions);
+
+  const orderByClause =
+    sort === "random"
+      ? sql`RANDOM()`
+      : sort === "price_asc"
+        ? asc(product.price)
+        : sort === "price_desc"
+          ? desc(product.price)
+          : sort === "name_asc"
+            ? asc(product.name)
+            : desc(product.createdAt);
+
+  if (search) {
+    const searchCacheKey = `products:search:${Buffer.from(
+      JSON.stringify({
+        search,
+        category,
+        minPrice,
+        maxPrice,
+        inStock,
+        sort,
+        page,
+        limit,
+      }),
+    ).toString("base64url")}`;
+    const cachedSearch = await redis.get(searchCacheKey);
+    if (cachedSearch) {
+      return res.json(
+        new ApiResponse(200, JSON.parse(cachedSearch), "Product fetched"),
+      );
     }
-    const responseData = {
-      products: allProducts,
-      totalPages: totalPages,
-      currentPage: Number(page),
+
+    const filteredActive = await db
+      .select(publicProductColumns)
+      .from(product)
+      .where(whereClause)
+      .orderBy(orderByClause);
+
+    const fuse = new Fuse(filteredActive, {
+      keys: ["name", "description", "category"],
+      threshold: 0.4,
+    });
+    const matched = fuse.search(search).map((r) => r.item);
+    const totalCount = matched.length;
+    const totalPages = Math.max(Math.ceil(totalCount / limit), 1);
+    const paginated = matched.slice(skip, skip + limit);
+
+    const searchResponse = {
+      products: paginated,
+      totalPages,
+      currentPage: page,
       totalProducts: totalCount,
     };
-    await redis.set(cacheKey, JSON.stringify(responseData), "EX", 600);
-    return res.json(new ApiResponse(200, responseData, "Product fetched"));
+    await redis.set(searchCacheKey, JSON.stringify(searchResponse), "EX", 180);
+
+    return res.json(new ApiResponse(200, searchResponse, "Product fetched"));
   }
+
+  const totalProducts = await db
+    .select({ value: count(product.id) })
+    .from(product)
+    .where(whereClause);
+  const totalCount = Number(totalProducts[0]?.value || 0);
+  const totalPages = Math.max(Math.ceil(totalCount / limit), 1);
+
+  const allProducts = await db
+    .select(publicProductColumns)
+    .from(product)
+    .where(whereClause)
+    .orderBy(orderByClause)
+    .limit(limit)
+    .offset(skip);
+
+  const responseData = {
+    products: allProducts,
+    totalPages,
+    currentPage: page,
+    totalProducts: totalCount,
+  };
+
+  if (!hasDynamicFilters) {
+    const cacheKey = `products:page:${page}:${limit}`;
+    await redis.set(cacheKey, JSON.stringify(responseData), "EX", 600);
+  }
+  return res.json(new ApiResponse(200, responseData, "Product fetched"));
+});
+
+export const getProductCategories = asyncHandler(async (_req, res) => {
+  const cacheKey = "products:categories";
+  const cached = await redis.get(cacheKey);
+  if (cached) {
+    return res.json(
+      new ApiResponse(200, JSON.parse(cached), "Categories fetched"),
+    );
+  }
+
+  const rows = await db
+    .select({ category: product.category })
+    .from(product)
+    .where(eq(product.isActive, true));
+
+  const categorySet = new Set<string>();
+  for (const row of rows) {
+    for (const cat of row.category || []) {
+      const trimmed = cat.trim();
+      if (trimmed) categorySet.add(trimmed);
+    }
+  }
+
+  const categories = Array.from(categorySet).sort((a, b) =>
+    a.localeCompare(b),
+  );
+  await redis.set(cacheKey, JSON.stringify(categories), "EX", 600);
+  return res.json(new ApiResponse(200, categories, "Categories fetched"));
 });
 
 export const getProductById = asyncHandler(async (req, res) => {
@@ -215,7 +362,10 @@ export const getProductById = asyncHandler(async (req, res) => {
     );
   }
 
-  const productData = await db.select().from(product).where(eq(product.id, id));
+  const productData = await db
+    .select(publicProductColumns)
+    .from(product)
+    .where(eq(product.id, id));
   if (!productData.length) {
     return res.json(new ApiError(404, "Product not found"));
   }
@@ -247,11 +397,7 @@ export const deleteProduct = asyncHandler(async (req, res) => {
     .where(eq(product.id, id))
     .returning();
 
-  await redis.del(`product:${id}`);
-  const keys = await redis.keys("products:page:*");
-  if (keys.length > 0) {
-    await redis.del(...keys);
-  }
+  await invalidateProductCache(id, req.user?.id);
   return res.json(
     new ApiResponse(200, deletedProduct[0], "Product deleted successfully"),
   );
@@ -272,7 +418,7 @@ export const toggleProduct = asyncHandler(async (req, res) => {
     throw new ApiError(500, "Failed to update product");
   }
   const id = updated[0].id;
-  await redis.del(`product:${id}`);
+  await invalidateProductCache(id, req.user?.id);
   return res.json(
     new ApiResponse(
       200,
@@ -296,7 +442,7 @@ export const updateProductStock = asyncHandler(async (req, res) => {
     .set({ stock })
     .where(eq(product.id, id))
     .returning();
-  await redis.del(`product:${id}`);
+  await invalidateProductCache(id, req.user?.id);
   return res.json(new ApiResponse(200, updatedProduct[0], "Stock updated"));
 });
 
@@ -358,20 +504,22 @@ export const getAllProductsOfSeller = asyncHandler(async (req, res) => {
   if (!user) {
     throw new ApiError(401, "Unauthorized");
   }
-  const cacheKey = `seller:products:all`;
+  const cacheKey = `seller:${user.id}:products`;
   const cached = await redis.get(cacheKey);
   if (cached) {
-    res.json(new ApiResponse(200, JSON.parse(cached), "All products found"));
+    return res.json(
+      new ApiResponse(200, JSON.parse(cached), "All products found"),
+    );
   }
 
   const result = await db
-    .select()
+    .select(publicProductColumns)
     .from(product)
     .where(eq(product.userId, user.id));
 
   await redis.set(cacheKey, JSON.stringify(result), "EX", 600);
 
-  res.json(new ApiResponse(200, result, "All products found"));
+  return res.json(new ApiResponse(200, result, "All products found"));
 });
 
 export const getSellerProductById = asyncHandler(async (req, res) => {
@@ -385,19 +533,21 @@ export const getSellerProductById = asyncHandler(async (req, res) => {
     throw new ApiError(404, "Product id is required");
   }
 
-  const cacheKey = `seller:product:${id}`;
+  const cacheKey = `seller:${user.id}:product:${id}`;
   const cached = await redis.get(cacheKey);
   if (cached) {
-    res.json(new ApiResponse(200, JSON.parse(cached), "Products found"));
+    return res.json(
+      new ApiResponse(200, JSON.parse(cached), "Products found"),
+    );
   }
 
   const result = await db
-    .select()
+    .select(publicProductColumns)
     .from(product)
     .where(and(eq(product.id, id), eq(product.userId, user.id)));
   if (!result[0]) {
     throw new ApiError(404, "Product not found");
   }
   await redis.set(cacheKey, JSON.stringify(result[0]), "EX", 600);
-  res.json(new ApiResponse(200, result[0], "Product found"));
+  return res.json(new ApiResponse(200, result[0], "Product found"));
 });

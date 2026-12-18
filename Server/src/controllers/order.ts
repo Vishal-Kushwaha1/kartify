@@ -13,36 +13,79 @@ import crypto from "crypto";
 import Stripe from "stripe";
 import { product } from "../models/product.js";
 import { seller } from "../models/seller.js";
+import { discount } from "../models/discount.js";
+import { shipment } from "../models/shipment.js";
+import { user as userTable } from "../models/user.js";
 import redis from "../db/redis.js";
+import { validateAndComputeCoupon } from "../utils/coupon.js";
+import {
+  assertOrderTransition,
+  syncOrderShipment,
+} from "../utils/shipment.js";
+import {
+  sendOrderConfirmationEmail,
+  sendOrderStatusEmail,
+} from "../utils/emailTemplates.js";
 
 const createOrderFromCart = async ({
   trx,
   userId,
   addressId,
+  couponCode,
 }: {
   trx: any;
   userId: string;
   addressId: string;
+  couponCode?: string;
 }) => {
   const userCart = await trx.select().from(cart).where(eq(cart.userId, userId));
 
   if (!userCart[0]) throw new ApiError(404, "Cart not found");
 
   const cartItems = await trx
-    .select()
+    .select({
+      cartItem,
+      product,
+    })
     .from(cartItem)
+    .innerJoin(product, eq(cartItem.productId, product.id))
     .where(eq(cartItem.cartId, userCart[0].id));
 
   if (!cartItems[0]) throw new ApiError(402, "Cart is empty");
 
+  for (const row of cartItems) {
+    if (!row.product.isActive) {
+      throw new ApiError(
+        400,
+        `${row.product.name} is currently unavailable`,
+      );
+    }
+    if (row.product.stock < row.cartItem.quantity) {
+      throw new ApiError(
+        400,
+        `Insufficient stock for ${row.product.name} (${row.product.stock} left)`,
+      );
+    }
+  }
+
   const amount = cartItems.reduce((sum: number, row: any) => {
-    return sum + Number(row.price) * row.quantity;
+    return sum + Number(row.cartItem.price) * row.cartItem.quantity;
   }, 0);
 
   const subTotal = Number(amount.toFixed(2));
+  let discountAmount = 0;
+  let discountId: string | null = null;
+
+  if (couponCode?.trim()) {
+    const applied = await validateAndComputeCoupon(trx, couponCode, subTotal);
+    discountAmount = applied.discountAmount;
+    discountId = applied.coupon.id;
+  }
+
+  const discountedSubTotal = Math.max(subTotal - discountAmount, 0);
   const deliveryFee = subTotal > 400 ? 0 : 60;
-  const gst = Number((subTotal * 0.18).toFixed(2));
-  const total = Number((subTotal + gst + deliveryFee).toFixed(2));
+  const gst = Number((discountedSubTotal * 0.18).toFixed(2));
+  const total = Number((discountedSubTotal + gst + deliveryFee).toFixed(2));
 
   const orderData = await trx
     .insert(order)
@@ -51,6 +94,7 @@ const createOrderFromCart = async ({
       totalAmount: String(total),
       addressId,
       userId,
+      discountId,
     })
     .returning();
 
@@ -60,9 +104,9 @@ const createOrderFromCart = async ({
 
   const orderItems = cartItems.map((row: any) => ({
     orderId: createdOrder.id,
-    productId: row.productId,
-    quantity: row.quantity,
-    price: String(row.price),
+    productId: row.cartItem.productId,
+    quantity: row.cartItem.quantity,
+    price: String(row.cartItem.price),
   }));
 
   await trx.insert(orderItem).values(orderItems);
@@ -136,17 +180,41 @@ const confirmOrder = async ({
   orderId: string;
   userId: string;
 }) => {
-  await trx
+  const [updatedOrder] = await trx
     .update(order)
     .set({ status: "confirmed" })
-    .where(eq(order.id, orderId));
+    .where(eq(order.id, orderId))
+    .returning();
 
   await deductStock(trx, orderId);
+
+  if (updatedOrder?.discountId) {
+    await trx
+      .update(discount)
+      .set({ usedCount: sql`${discount.usedCount} + 1` })
+      .where(eq(discount.id, updatedOrder.discountId));
+  }
+
+  const shipmentRow = await syncOrderShipment(trx, orderId, "confirmed");
 
   const userCart = await trx.select().from(cart).where(eq(cart.userId, userId));
   if (userCart[0]) {
     await trx.delete(cartItem).where(eq(cartItem.cartId, userCart[0].id));
     await redis.del(`cart:${userId}`);
+  }
+
+  const userRows = await trx
+    .select({ email: userTable.email, name: userTable.name })
+    .from(userTable)
+    .where(eq(userTable.id, userId));
+
+  if (userRows[0]?.email && updatedOrder) {
+    sendOrderConfirmationEmail(userRows[0].email, {
+      name: userRows[0].name || "Customer",
+      orderId,
+      totalAmount: updatedOrder.totalAmount,
+      trackingNumber: shipmentRow?.trackingNumber ?? updatedOrder.shipmentId,
+    }).catch((err) => console.error("Confirmation email failed:", err));
   }
 };
 
@@ -154,7 +222,7 @@ export const createCodOrder = asyncHandler(async (req, res) => {
   const user = req.user;
   if (!user) throw new ApiError(401, "Unauthorized");
 
-  const { addressId } = req.body;
+  const { addressId, couponCode } = req.body;
   if (!addressId) throw new ApiError(400, "Please select any address");
 
   await dbPool.transaction(async (trx) => {
@@ -162,6 +230,7 @@ export const createCodOrder = asyncHandler(async (req, res) => {
       trx,
       userId: user.id,
       addressId,
+      couponCode,
     });
 
     await insertPayment({
@@ -183,7 +252,7 @@ export const createRazorpayOrder = asyncHandler(async (req, res) => {
   const user = req.user;
   if (!user) throw new ApiError(401, "Unauthorized");
 
-  const { addressId } = req.body;
+  const { addressId, couponCode } = req.body;
   if (!addressId) throw new ApiError(400, "Please select any address");
 
   const result = await dbPool.transaction(async (trx) => {
@@ -191,6 +260,7 @@ export const createRazorpayOrder = asyncHandler(async (req, res) => {
       trx,
       userId: user.id,
       addressId,
+      couponCode,
     });
 
     const options = {
@@ -286,15 +356,42 @@ export const cancelOrder = asyncHandler(async (req, res) => {
     if (!existingOrder[0] || existingOrder[0].userId !== user.id) {
       throw new ApiError(404, "Order not found");
     }
-    if (existingOrder[0].status === "pending") {
+    if (
+      existingOrder[0].status === "pending" ||
+      existingOrder[0].status === "confirmed" ||
+      existingOrder[0].status === "processing"
+    ) {
       await trx
         .update(order)
-        .set({ status: "cancelled" })
+        .set({ status: "cancelled", updatedAt: new Date() })
         .where(eq(order.id, orderId));
-      await trx
-        .update(payment)
-        .set({ status: "failed" })
-        .where(eq(payment.orderId, orderId));
+
+      if (existingOrder[0].status === "pending") {
+        await trx
+          .update(payment)
+          .set({ status: "failed" })
+          .where(eq(payment.orderId, orderId));
+      } else {
+        // Restore stock for already-confirmed orders
+        const items = await trx
+          .select()
+          .from(orderItem)
+          .where(eq(orderItem.orderId, orderId));
+        await Promise.all(
+          items.map((item: any) =>
+            trx
+              .update(product)
+              .set({ stock: sql`${product.stock} + ${item.quantity}` })
+              .where(eq(product.id, item.productId)),
+          ),
+        );
+        await syncOrderShipment(trx, orderId, "cancelled");
+      }
+    } else {
+      throw new ApiError(
+        400,
+        `Cannot cancel order with status '${existingOrder[0].status}'`,
+      );
     }
   });
 
@@ -306,7 +403,7 @@ const stripe = new Stripe(process.env.STRIPE_SECRET_KEY!);
 export const createStripeOrder = asyncHandler(async (req, res) => {
   const user = req.user;
   if (!user) throw new ApiError(401, "Unauthorized");
-  const { addressId } = req.body;
+  const { addressId, couponCode } = req.body;
   if (!addressId) throw new ApiError(400, "AddressId is required");
 
   const result = await dbPool.transaction(async (trx) => {
@@ -314,6 +411,7 @@ export const createStripeOrder = asyncHandler(async (req, res) => {
       trx,
       userId: user.id,
       addressId,
+      couponCode,
     });
 
     const session = await stripe.checkout.sessions.create({
@@ -391,6 +489,113 @@ export const verifyStripe = asyncHandler(async (req, res) => {
   res.json(new ApiResponse(200, { orderId }, "Payment verified successfully"));
 });
 
+export const stripeWebhook = asyncHandler(async (req, res) => {
+  const sig = req.headers["stripe-signature"] as string | undefined;
+  const webhookSecret = process.env.STRIPE_WEBHOOK_SECRET;
+
+  let event: Stripe.Event;
+  if (webhookSecret && sig) {
+    event = stripe.webhooks.constructEvent(req.body, sig, webhookSecret);
+  } else {
+    event =
+      typeof req.body === "string" || Buffer.isBuffer(req.body)
+        ? JSON.parse(req.body.toString())
+        : req.body;
+  }
+
+  if (event.type === "checkout.session.completed") {
+    const session = event.data.object as Stripe.Checkout.Session;
+    const orderId = session.metadata?.orderId;
+    if (orderId && session.payment_status === "paid") {
+      await dbPool.transaction(async (trx) => {
+        const existingPayment = await trx
+          .select()
+          .from(payment)
+          .where(eq(payment.orderId, orderId));
+
+        if (!existingPayment[0] || existingPayment[0].status === "success") {
+          return;
+        }
+
+        await trx
+          .update(payment)
+          .set({
+            status: "success",
+            providerPaymentId: (session.payment_intent as string) || session.id,
+          })
+          .where(eq(payment.orderId, orderId));
+
+        await confirmOrder({
+          trx,
+          orderId,
+          userId: existingPayment[0].userId,
+        });
+      });
+    }
+  }
+
+  return res.json({ received: true });
+});
+
+export const razorpayWebhook = asyncHandler(async (req, res) => {
+  const signature = req.headers["x-razorpay-signature"] as string | undefined;
+  const webhookSecret = process.env.RAZORPAY_WEBHOOK_SECRET;
+
+  if (webhookSecret && signature) {
+    const payload =
+      typeof req.body === "string" || Buffer.isBuffer(req.body)
+        ? req.body.toString()
+        : JSON.stringify(req.body);
+    const expected = crypto
+      .createHmac("sha256", webhookSecret)
+      .update(payload)
+      .digest("hex");
+    if (expected !== signature) {
+      throw new ApiError(400, "Invalid Razorpay webhook signature");
+    }
+  }
+
+  const body =
+    typeof req.body === "string" || Buffer.isBuffer(req.body)
+      ? JSON.parse(req.body.toString())
+      : req.body;
+
+  if (body?.event === "payment.captured" || body?.event === "order.paid") {
+    const paymentEntity = body.payload?.payment?.entity;
+    const razorpayOrderId = paymentEntity?.order_id;
+    const razorpayPaymentId = paymentEntity?.id;
+
+    if (razorpayOrderId) {
+      await dbPool.transaction(async (trx) => {
+        const existingPayment = await trx
+          .select()
+          .from(payment)
+          .where(eq(payment.providerPaymentId, razorpayOrderId));
+
+        if (!existingPayment[0] || existingPayment[0].status === "success") {
+          return;
+        }
+
+        await trx
+          .update(payment)
+          .set({
+            status: "success",
+            providerPaymentId: razorpayPaymentId || razorpayOrderId,
+          })
+          .where(eq(payment.id, existingPayment[0].id));
+
+        await confirmOrder({
+          trx,
+          orderId: existingPayment[0].orderId,
+          userId: existingPayment[0].userId,
+        });
+      });
+    }
+  }
+
+  return res.json({ received: true });
+});
+
 export const getAllOrders = asyncHandler(async (req, res) => {
   const user = req.user;
   if (!user) throw new ApiError(401, "Unauthorized");
@@ -401,6 +606,7 @@ export const getAllOrders = asyncHandler(async (req, res) => {
     .where(eq(order.userId, user.id))
     .leftJoin(orderItem, eq(orderItem.orderId, order.id))
     .leftJoin(product, eq(product.id, orderItem.productId))
+    .leftJoin(payment, eq(payment.orderId, order.id))
     .orderBy(desc(order.createdAt));
 
   if (!result.length) {
@@ -414,14 +620,18 @@ export const getAllOrders = asyncHandler(async (req, res) => {
     if (!orderMap.has(orderId)) {
       orderMap.set(orderId, {
         ...row.order,
+        paymentMethod: row.payment?.provider ?? null,
         items: [],
       });
     }
     if (row.order_item) {
-      orderMap.get(orderId).items.push({
-        ...row.order_item,
-        product: row.product,
-      });
+      const existingItems = orderMap.get(orderId).items;
+      if (!existingItems.some((i: any) => i.id === row.order_item!.id)) {
+        existingItems.push({
+          ...row.order_item,
+          product: row.product,
+        });
+      }
     }
   }
   const orders = Array.from(orderMap.values());
@@ -441,21 +651,32 @@ export const getOrderById = asyncHandler(async (req, res) => {
     .from(order)
     .where(and(eq(order.id, orderId), eq(order.userId, user.id)))
     .leftJoin(orderItem, eq(orderItem.orderId, order.id))
-    .leftJoin(product, eq(product.id, orderItem.productId));
+    .leftJoin(product, eq(product.id, orderItem.productId))
+    .leftJoin(payment, eq(payment.orderId, order.id))
+    .leftJoin(shipment, eq(shipment.orderId, order.id));
 
   if (!result.length) {
     throw new ApiError(404, "Order not found");
   }
 
   const firstRow = result[0];
-  const orderData = {
-    ...firstRow?.order,
-    items: result
-      .filter((row) => row.order_item)
-      .map((row) => ({
+  const seenItemIds = new Set<string>();
+  const items = [];
+  for (const row of result) {
+    if (row.order_item && !seenItemIds.has(row.order_item.id)) {
+      seenItemIds.add(row.order_item.id);
+      items.push({
         ...row.order_item,
         product: row.product,
-      })),
+      });
+    }
+  }
+
+  const orderData = {
+    ...firstRow?.order,
+    paymentMethod: firstRow?.payment?.provider ?? null,
+    shipment: firstRow?.shipment ?? null,
+    items,
   };
   res.json(new ApiResponse(200, orderData, "Order fetched"));
 });
@@ -478,6 +699,7 @@ export const getAllSellerOrders = asyncHandler(async (req, res) => {
     .from(orderItem)
     .innerJoin(product, eq(orderItem.productId, product.id))
     .innerJoin(order, eq(orderItem.orderId, order.id))
+    .leftJoin(payment, eq(payment.orderId, order.id))
     .where(eq(product.sellerId, sellerData[0].id))
     .orderBy(desc(order.createdAt));
 
@@ -492,14 +714,18 @@ export const getAllSellerOrders = asyncHandler(async (req, res) => {
     if (!orderMap.has(orderId)) {
       orderMap.set(orderId, {
         ...row.order,
+        paymentMethod: row.payment?.provider ?? null,
         items: [],
       });
     }
     if (row.order_item) {
-      orderMap.get(orderId).items.push({
-        ...row.order_item,
-        product: row.product,
-      });
+      const existingItems = orderMap.get(orderId).items;
+      if (!existingItems.some((i: any) => i.id === row.order_item.id)) {
+        existingItems.push({
+          ...row.order_item,
+          product: row.product,
+        });
+      }
     }
   }
   const orders = Array.from(orderMap.values());
@@ -527,6 +753,7 @@ export const getSellerOrderById = asyncHandler(async (req, res) => {
     .from(orderItem)
     .innerJoin(product, eq(orderItem.productId, product.id))
     .innerJoin(order, eq(orderItem.orderId, order.id))
+    .leftJoin(payment, eq(payment.orderId, order.id))
     .where(and(eq(order.id, orderId), eq(product.sellerId, sellerData[0].id)));
 
   if (!result.length) {
@@ -539,6 +766,7 @@ export const getSellerOrderById = asyncHandler(async (req, res) => {
   const firstRow = result[0];
   const orderData = {
     ...firstRow?.order,
+    paymentMethod: firstRow?.payment?.provider ?? null,
     items: result.map((row) => ({
       ...row.order_item,
       product: row.product,
@@ -568,25 +796,47 @@ export const updateSellerOrderStatus = asyncHandler(async (req, res) => {
 
   // Verify seller has access to this order before updating
   const checkAccess = await db
-    .select({ id: order.id })
+    .select({ id: order.id, status: order.status })
     .from(orderItem)
     .innerJoin(product, eq(orderItem.productId, product.id))
     .innerJoin(order, eq(orderItem.orderId, order.id))
     .where(and(eq(order.id, orderId), eq(product.sellerId, sellerData[0].id)))
     .limit(1);
 
-  if (!checkAccess.length) {
+  if (!checkAccess.length || !checkAccess[0]) {
     throw new ApiError(
       404,
       "Order not found or you don't have access to update it",
     );
   }
 
-  const result = await db
-    .update(order)
-    .set({ status, updatedAt: new Date() })
-    .where(eq(order.id, orderId))
-    .returning();
+  assertOrderTransition(checkAccess[0].status, status);
 
-  res.json(new ApiResponse(200, result[0], "Order status updated"));
+  const updatedOrder = await dbPool.transaction(async (trx) => {
+    const result = await trx
+      .update(order)
+      .set({ status, updatedAt: new Date() })
+      .where(eq(order.id, orderId))
+      .returning();
+
+    await syncOrderShipment(trx, orderId, status);
+    return result[0];
+  });
+
+  if (updatedOrder?.userId) {
+    const buyer = await db
+      .select({ email: userTable.email, name: userTable.name })
+      .from(userTable)
+      .where(eq(userTable.id, updatedOrder.userId));
+    if (buyer[0]?.email) {
+      sendOrderStatusEmail(buyer[0].email, {
+        name: buyer[0].name || "Customer",
+        orderId,
+        status,
+        trackingNumber: updatedOrder.shipmentId,
+      }).catch((err) => console.error("Status email failed:", err));
+    }
+  }
+
+  res.json(new ApiResponse(200, updatedOrder, "Order status updated"));
 });

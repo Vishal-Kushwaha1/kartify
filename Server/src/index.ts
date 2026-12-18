@@ -17,19 +17,45 @@ import addressRouter from "./routes/address.js";
 import orderRouter from "./routes/order.js";
 import reviewRouter from "./routes/review.js";
 import adminRouter from "./routes/admin.js";
+import couponRouter from "./routes/coupon.js";
+import aiRouter from "./routes/ai.js";
+import supportRouter from "./routes/support.js";
+import { razorpayWebhook, stripeWebhook } from "./controllers/order.js";
+
+const allowedOrigins = [
+  process.env.FRONTEND_URL,
+  "http://localhost:5173",
+  "http://localhost:3000",
+].filter(Boolean) as string[];
 
 const app = express();
 app.set("trust proxy", 1);
 app.use(
   cors({
     origin: (origin, callback) => {
-      callback(null, origin || true);
+      if (!origin || allowedOrigins.includes(origin)) {
+        callback(null, origin || true);
+      } else {
+        callback(new Error("Not allowed by CORS"));
+      }
     },
     credentials: true,
-    methods: ["GET", "POST", "PUT", "DELETE", "OPTIONS"],
+    methods: ["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
     allowedHeaders: ["Content-Type", "Authorization", "Cookie", "Accept"],
     exposedHeaders: ["Set-Cookie"],
   }),
+);
+
+// Payment webhooks require raw body for signature verification
+app.post(
+  "/api/v1/order/stripe/webhook",
+  express.raw({ type: "application/json" }),
+  stripeWebhook,
+);
+app.post(
+  "/api/v1/order/razorpay/webhook",
+  express.raw({ type: "application/json" }),
+  razorpayWebhook,
 );
 
 app.all("/api/auth/*any", toNodeHandler(auth));
@@ -59,6 +85,9 @@ app.use("/api/v1/address", addressRouter);
 app.use("/api/v1/order", orderRouter);
 app.use("/api/v1/review", reviewRouter);
 app.use("/api/v1/admin", adminRouter);
+app.use("/api/v1/coupon", couponRouter);
+app.use("/api/v1/ai", aiRouter);
+app.use("/api/v1/support", supportRouter);
 
 const PORT = process.env.PORT as string;
 const startServer = async () => {

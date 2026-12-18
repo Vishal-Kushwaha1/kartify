@@ -13,17 +13,27 @@ import {
 
 import { Badge } from "@/components/ui/badge";
 import { Separator } from "@/components/ui/separator";
+import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
+import { Textarea } from "@/components/ui/textarea";
+import { toast } from "sonner";
 
 import {
   MapPin,
   Package,
   CalendarDays,
   Store as StoreIcon,
+  Pencil,
 } from "lucide-react";
 
 const Store = () => {
   const [seller, setSeller] = useState<Seller | null>(null);
   const [loading, setLoading] = useState(true);
+  const [editing, setEditing] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const [storeName, setStoreName] = useState("");
+  const [storeLocation, setStoreLocation] = useState("");
+  const [storeDescription, setStoreDescription] = useState("");
 
   const fetchSeller = useCallback(async () => {
     try {
@@ -54,6 +64,35 @@ const Store = () => {
       </div>
     );
   }
+
+  const startEdit = () => {
+    setStoreName(seller.storeName || "");
+    setStoreLocation(seller.storeLocation || "");
+    setStoreDescription(seller.storeDescription || "");
+    setEditing(true);
+  };
+
+  const handleSaveStore = async (e: React.FormEvent) => {
+    e.preventDefault();
+    try {
+      setSaving(true);
+      const res = await api.patch(
+        "/user/store",
+        { storeName, storeLocation, storeDescription },
+        { withCredentials: true },
+      );
+      setSeller(res.data?.data ?? seller);
+      toast.success("Store details updated");
+      setEditing(false);
+    } catch (err: unknown) {
+      const msg =
+        (err as { response?: { data?: { message?: string } } })?.response?.data
+          ?.message || "Failed to update store";
+      toast.error(msg);
+    } finally {
+      setSaving(false);
+    }
+  };
 
   return (
     <div className="bg-background min-h-screen">
@@ -114,8 +153,64 @@ const Store = () => {
                   <Badge variant={seller.isVerified ? "default" : "secondary"}>
                     {seller.isVerified ? "Verified" : "Verification Pending"}
                   </Badge>
+
+                  <Button size="sm" variant="outline" onClick={startEdit}>
+                    <Pencil className="mr-1.5 h-3.5 w-3.5" /> Edit Store
+                  </Button>
                 </div>
               </div>
+
+              {editing && (
+                <form
+                  onSubmit={handleSaveStore}
+                  className="bg-muted/30 mt-6 space-y-4 rounded-2xl border p-4"
+                >
+                  <div className="grid gap-4 sm:grid-cols-2">
+                    <div className="space-y-1.5">
+                      <label className="text-muted-foreground text-xs font-medium">
+                        Store Name
+                      </label>
+                      <Input
+                        value={storeName}
+                        onChange={(e) => setStoreName(e.target.value)}
+                        required
+                      />
+                    </div>
+                    <div className="space-y-1.5">
+                      <label className="text-muted-foreground text-xs font-medium">
+                        Store Location
+                      </label>
+                      <Input
+                        value={storeLocation}
+                        onChange={(e) => setStoreLocation(e.target.value)}
+                      />
+                    </div>
+                  </div>
+                  <div className="space-y-1.5">
+                    <label className="text-muted-foreground text-xs font-medium">
+                      Store Description
+                    </label>
+                    <Textarea
+                      rows={3}
+                      value={storeDescription}
+                      onChange={(e) => setStoreDescription(e.target.value)}
+                    />
+                  </div>
+                  <div className="flex gap-2">
+                    <Button type="submit" size="sm" disabled={saving}>
+                      {saving ? "Saving..." : "Save Changes"}
+                    </Button>
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="ghost"
+                      onClick={() => setEditing(false)}
+                    >
+                      Cancel
+                    </Button>
+                  </div>
+                </form>
+              )}
             </CardContent>
           </Card>
         </div>

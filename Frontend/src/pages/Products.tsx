@@ -2,8 +2,23 @@ import type { Product } from "@/types/type";
 import React, { useCallback, useEffect, useMemo, useState } from "react";
 import { toast } from "sonner";
 import { useNavigate, useSearchParams } from "react-router-dom";
-import { ShoppingCart, Sparkles } from "lucide-react";
+import { ShoppingCart, Sparkles, SlidersHorizontal, X, Scale } from "lucide-react";
+import {
+  COMPARE_EVENT,
+  clearCompareList,
+  getCompareList,
+} from "@/lib/compareStore";
+import { getRecentlyViewed } from "@/lib/recentlyViewed";
 import ProductCard from "@/components/ProductCard";
+import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
 import { useGetUserQuery } from "@/redux/user/userApi";
 import { useAddToCartMutation } from "@/redux/cart/cartApi";
 import {
@@ -27,36 +42,103 @@ export const Products = () => {
   const [actionLoading, setActionLoading] = useState<string | null>(null);
   const [pageLoading, setPageLoading] = useState(true);
   const [recommendations, setRecommendations] = useState<Product[]>([]);
+  const [categories, setCategories] = useState<string[]>([]);
   const [currentPage, setCurrentPage] = useState<number>(1);
-  const [totalPages, setTotalPages] = useState<number>(10);
+  const [totalPages, setTotalPages] = useState<number>(1);
   const limit = 20;
 
   const { data: user } = useGetUserQuery();
   const navigate = useNavigate();
-  const [searchParams] = useSearchParams();
-  const query = searchParams.get("search");
+  const [searchParams, setSearchParams] = useSearchParams();
+  const query = searchParams.get("search") || "";
+  const selectedCategory = searchParams.get("category") || "all";
+  const selectedSort = searchParams.get("sort") || "newest";
+  const minPrice = searchParams.get("minPrice") || "";
+  const maxPrice = searchParams.get("maxPrice") || "";
+  const inStockOnly = searchParams.get("inStock") === "true";
+
+  const [priceMinInput, setPriceMinInput] = useState(minPrice);
+  const [priceMaxInput, setPriceMaxInput] = useState(maxPrice);
+  const [compareItems, setCompareItems] = useState<Product[]>(() =>
+    getCompareList(),
+  );
+  const [recentlyViewed] = useState<Product[]>(() => getRecentlyViewed());
+
+  useEffect(() => {
+    const sync = () => setCompareItems(getCompareList());
+    window.addEventListener(COMPARE_EVENT, sync);
+    return () => window.removeEventListener(COMPARE_EVENT, sync);
+  }, []);
+
+  const updateFilterParam = (key: string, value: string | null) => {
+    const next = new URLSearchParams(searchParams);
+    if (!value || value === "all" || value === "false") {
+      next.delete(key);
+    } else {
+      next.set(key, value);
+    }
+    setCurrentPage(1);
+    setSearchParams(next);
+  };
+
+  const clearAllFilters = () => {
+    setPriceMinInput("");
+    setPriceMaxInput("");
+    setCurrentPage(1);
+    setSearchParams({});
+  };
+
+  const hasActiveFilters =
+    Boolean(query) ||
+    selectedCategory !== "all" ||
+    selectedSort !== "newest" ||
+    Boolean(minPrice) ||
+    Boolean(maxPrice) ||
+    inStockOnly;
 
   const [addToCart] = useAddToCartMutation();
   const [removeItemFromWishlist] = useRemoveItemFromWishlistMutation();
   const [addItemToWishlist] = useAddItemToWishlistMutation();
-  const { data: wishlistData } = useFetchWishlistQuery();
+  const { data: wishlistData } = useFetchWishlistQuery(undefined, {
+    skip: !user,
+  });
   const wishlistIds = useMemo(
     () => new Set(wishlistData?.map((item) => item.wishlist.productId) ?? []),
     [wishlistData],
   );
 
+  useEffect(() => {
+    const fetchCategories = async () => {
+      try {
+        const res = await api.get("/products/categories");
+        setCategories(res.data?.data ?? []);
+      } catch {
+        // optional
+      }
+    };
+    fetchCategories();
+  }, []);
+
   const fetchProducts = useCallback(
     async (page: number) => {
       try {
         setPageLoading(true);
-        const url = query
-          ? `/products?search=${query}&page=${page}&limit=${limit}`
-          : `/products?page=${page}&limit=${limit}`;
-        const response = await api.get(url);
+        const params = new URLSearchParams({
+          page: String(page),
+          limit: String(limit),
+          sort: selectedSort,
+        });
+        if (query) params.set("search", query);
+        if (selectedCategory !== "all") params.set("category", selectedCategory);
+        if (minPrice) params.set("minPrice", minPrice);
+        if (maxPrice) params.set("maxPrice", maxPrice);
+        if (inStockOnly) params.set("inStock", "true");
+
+        const response = await api.get(`/products?${params.toString()}`);
         const data = response?.data?.data ?? response?.data;
         if (data?.products) {
           setProducts(data.products);
-          setTotalPages(data.totalPages);
+          setTotalPages(Math.max(data.totalPages || 1, 1));
         } else if (Array.isArray(data)) {
           setProducts(data);
         }
@@ -66,7 +148,7 @@ export const Products = () => {
         setPageLoading(false);
       }
     },
-    [query],
+    [query, selectedCategory, selectedSort, minPrice, maxPrice, inStockOnly],
   );
 
   useEffect(() => {
@@ -140,22 +222,163 @@ export const Products = () => {
         </p>
       </div>
       <div className="mx-auto max-w-7xl px-6">
-        {!query && recommendations.length > 0 && (
+        {/* Filter & Sort Toolbar */}
+        <div className="bg-background border-border/60 mb-8 flex flex-wrap items-center justify-between gap-4 rounded-2xl border p-4 shadow-sm">
+          <div className="flex flex-wrap items-center gap-3">
+            <div className="text-muted-foreground flex items-center gap-1.5 text-sm font-medium">
+              <SlidersHorizontal className="h-4 w-4" />
+              Filters:
+            </div>
+
+            <Select
+              value={selectedCategory}
+              onValueChange={(val) => updateFilterParam("category", val)}
+            >
+              <SelectTrigger className="w-44 rounded-xl">
+                <SelectValue placeholder="All Categories" />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="all">All Categories</SelectItem>
+                {categories.map((cat) => (
+                  <SelectItem key={cat} value={cat}>
+                    {cat}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+
+            <div className="flex items-center gap-1.5">
+              <Input
+                type="number"
+                placeholder="Min ₹"
+                value={priceMinInput}
+                onChange={(e) => setPriceMinInput(e.target.value)}
+                onBlur={() =>
+                  updateFilterParam("minPrice", priceMinInput || null)
+                }
+                onKeyDown={(e) => {
+                  if (e.key === "Enter") {
+                    updateFilterParam("minPrice", priceMinInput || null);
+                  }
+                }}
+                className="w-24 rounded-xl"
+              />
+              <span className="text-muted-foreground text-xs">-</span>
+              <Input
+                type="number"
+                placeholder="Max ₹"
+                value={priceMaxInput}
+                onChange={(e) => setPriceMaxInput(e.target.value)}
+                onBlur={() =>
+                  updateFilterParam("maxPrice", priceMaxInput || null)
+                }
+                onKeyDown={(e) => {
+                  if (e.key === "Enter") {
+                    updateFilterParam("maxPrice", priceMaxInput || null);
+                  }
+                }}
+                className="w-24 rounded-xl"
+              />
+            </div>
+
+            <Button
+              type="button"
+              variant={inStockOnly ? "default" : "outline"}
+              size="sm"
+              className="rounded-xl"
+              onClick={() =>
+                updateFilterParam("inStock", inStockOnly ? null : "true")
+              }
+            >
+              In Stock Only
+            </Button>
+
+            {hasActiveFilters && (
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                className="text-muted-foreground hover:text-foreground rounded-xl"
+                onClick={clearAllFilters}
+              >
+                <X className="mr-1 h-3.5 w-3.5" /> Clear
+              </Button>
+            )}
+          </div>
+
+          <div className="flex items-center gap-2">
+            <span className="text-muted-foreground text-sm">Sort:</span>
+            <Select
+              value={selectedSort}
+              onValueChange={(val) => updateFilterParam("sort", val)}
+            >
+              <SelectTrigger className="w-44 rounded-xl">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="newest">Newest First</SelectItem>
+                <SelectItem value="price_asc">Price: Low to High</SelectItem>
+                <SelectItem value="price_desc">Price: High to Low</SelectItem>
+                <SelectItem value="name_asc">Name: A to Z</SelectItem>
+              </SelectContent>
+            </Select>
+          </div>
+        </div>
+
+        {!hasActiveFilters && recentlyViewed.length > 0 && (
           <div className="mb-12">
-            <h2 className="text-foreground mb-6 flex items-center gap-2 text-2xl font-bold">
+            <h2 className="text-foreground mb-5 text-xl font-bold">
+              Recently Viewed
+            </h2>
+            <div className="grid grid-cols-2 gap-4 sm:grid-cols-3 md:grid-cols-6">
+              {recentlyViewed.map((item) => (
+                <button
+                  key={`recent-${item.id}`}
+                  type="button"
+                  onClick={() => navigate(`/products/${item.id}`)}
+                  className="bg-background hover:border-primary/40 flex flex-col overflow-hidden rounded-2xl border p-2.5 text-left transition-all hover:shadow-md"
+                >
+                  <div className="bg-muted/40 mb-2 aspect-square w-full overflow-hidden rounded-xl">
+                    {item.image?.[0] ? (
+                      <img
+                        src={item.image[0]}
+                        alt={item.name}
+                        className="h-full w-full object-cover"
+                      />
+                    ) : null}
+                  </div>
+                  <p className="line-clamp-1 text-xs font-semibold">
+                    {item.name}
+                  </p>
+                  <p className="text-primary mt-0.5 text-xs font-bold">
+                    ₹{Number(item.price).toLocaleString("en-IN")}
+                  </p>
+                </button>
+              ))}
+            </div>
+          </div>
+        )}
+
+        {!hasActiveFilters && recommendations.length > 0 && (
+          <div className="mb-12">
+            <h2 className="text-foreground mb-5 flex items-center gap-2 text-2xl font-bold">
               <Sparkles className="text-primary h-6 w-6" /> Recommended for You
             </h2>
-            <div className="grid grid-cols-1 gap-8 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4">
+            <div className="flex snap-x snap-mandatory gap-5 overflow-x-auto pb-3">
               {recommendations.map((item) => (
-                <ProductCard
+                <div
                   key={`reco-${item.id}`}
-                  item={item}
-                  wishlistIds={wishlistIds}
-                  actionLoading={actionLoading}
-                  onWishlistToggle={handleWishlistToggle}
-                  onAddToCart={handleAddToCart}
-                  navigate={navigate}
-                />
+                  className="w-[260px] shrink-0 snap-start sm:w-[270px]"
+                >
+                  <ProductCard
+                    item={item}
+                    wishlistIds={wishlistIds}
+                    actionLoading={actionLoading}
+                    onWishlistToggle={handleWishlistToggle}
+                    onAddToCart={handleAddToCart}
+                    navigate={navigate}
+                  />
+                </div>
               ))}
             </div>
           </div>
@@ -284,6 +507,32 @@ export const Products = () => {
           </>
         )}
       </div>
+
+      {/* Floating Compare Bar */}
+      {compareItems.length > 0 && (
+        <div className="bg-background/95 border-border fixed bottom-5 left-1/2 z-40 flex -translate-x-1/2 items-center gap-4 rounded-2xl border px-5 py-3 shadow-2xl backdrop-blur-md">
+          <div className="flex items-center gap-2 text-sm font-medium">
+            <Scale className="text-primary h-4 w-4" />
+            <span>{compareItems.length} / 3 selected</span>
+          </div>
+          <Button
+            size="sm"
+            onClick={() => navigate("/compare")}
+            disabled={compareItems.length < 2}
+            className="rounded-xl"
+          >
+            Compare Now
+          </Button>
+          <Button
+            size="sm"
+            variant="ghost"
+            onClick={clearCompareList}
+            className="rounded-xl"
+          >
+            Clear
+          </Button>
+        </div>
+      )}
     </div>
   );
 };

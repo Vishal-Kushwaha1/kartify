@@ -34,15 +34,21 @@ export const Footer = () => {
             Address
           </Link>
           <Link
-            to="/categories"
+            to="/products"
             className="hover:text-primary transition-colors"
           >
             Categories
           </Link>
-          <Link to="/deals" className="hover:text-primary transition-colors">
+          <Link
+            to="/products?sort=price_asc"
+            className="hover:text-primary transition-colors"
+          >
             Deals & Offers
           </Link>
-          <Link to="/new" className="hover:text-primary transition-colors">
+          <Link
+            to="/products?sort=newest"
+            className="hover:text-primary transition-colors"
+          >
             New Arrivals
           </Link>
         </div>
@@ -70,16 +76,16 @@ export const Footer = () => {
           <span className="text-foreground mb-1 font-semibold">
             Legal & Support
           </span>
-          <Link to="#" className="hover:text-primary transition-colors">
+          <Link to="/privacy" className="hover:text-primary transition-colors">
             Privacy Policy
           </Link>
-          <Link to="#" className="hover:text-primary transition-colors">
+          <Link to="/terms" className="hover:text-primary transition-colors">
             Terms of Service
           </Link>
-          <Link to="#" className="hover:text-primary transition-colors">
+          <Link to="/faq" className="hover:text-primary transition-colors">
             FAQ
           </Link>
-          <Link to="#" className="hover:text-primary transition-colors">
+          <Link to="/support" className="hover:text-primary transition-colors">
             Contact Us
           </Link>
         </div>

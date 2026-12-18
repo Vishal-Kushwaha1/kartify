@@ -15,6 +15,9 @@ const AdminPendingList = lazy(
 );
 const OrderList = lazy(() => import("@/pages/admin/OrderList.tsx"));
 const OrderPage = lazy(() => import("@/pages/admin/OrderPage.tsx"));
+const AdminCoupons = lazy(() => import("@/pages/admin/AdminCoupons.tsx"));
+const AdminSupport = lazy(() => import("@/pages/admin/AdminSupport.tsx"));
+const AdminProducts = lazy(() => import("@/pages/admin/AdminProducts.tsx"));
 
 const AdminLayout = () => {
   const [sidebarOpen, setSidebarOpen] = useState(false);
@@ -77,6 +80,9 @@ const AdminRoutes = () => {
         <Route path={"/pending"} element={<AdminPendingList />} />
         <Route path={"/orders"} element={<OrderList />} />
         <Route path={"/orders/:id"} element={<OrderPage />} />
+        <Route path={"/coupons"} element={<AdminCoupons />} />
+        <Route path={"/support"} element={<AdminSupport />} />
+        <Route path={"/products"} element={<AdminProducts />} />
         <Route path={"*"} element={<AdminDashboard />} />
       </Route>
     </Routes>

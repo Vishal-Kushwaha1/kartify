@@ -12,12 +12,13 @@ import {
 import { zodResolver } from "@hookform/resolvers/zod";
 import React, { useState } from "react";
 import { toast } from "sonner";
-import { Upload, X } from "lucide-react";
+import { Sparkles, Upload, X } from "lucide-react";
 import { api } from "@/utils/Axios";
 import { useNavigate } from "react-router-dom";
 
 const AddProduct = () => {
   const [loading, setLoading] = useState(false);
+  const [aiLoading, setAiLoading] = useState(false);
   const [categories, setCategories] = useState<string[]>([]);
   const [categoryInput, setCategoryInput] = useState("");
   const navigate = useNavigate();
@@ -52,6 +53,42 @@ const AddProduct = () => {
     const updated = categories.filter((_, i) => i !== index);
     setCategories(updated);
     setValue("category", updated);
+  };
+
+  const handleGenerateWithAi = async () => {
+    const currentName = watch("name")?.trim();
+    if (!currentName || currentName.length < 2) {
+      toast.error("Please enter a product name first");
+      return;
+    }
+    try {
+      setAiLoading(true);
+      const res = await api.post(
+        "/ai/generate-listing",
+        {
+          name: currentName,
+          price: watch("price"),
+          notes: watch("description"),
+        },
+        { withCredentials: true },
+      );
+      const data = res.data?.data;
+      if (data?.description) {
+        setValue("description", data.description, { shouldValidate: true });
+      }
+      if (Array.isArray(data?.categories) && data.categories.length > 0) {
+        const merged = Array.from(
+          new Set([...categories, ...data.categories]),
+        );
+        setCategories(merged);
+        setValue("category", merged);
+      }
+      toast.success("AI generated description & categories!");
+    } catch {
+      toast.error("Failed to generate with AI");
+    } finally {
+      setAiLoading(false);
+    }
   };
 
   const createProduct = async (data: NewProductProps) => {
@@ -130,9 +167,22 @@ const AddProduct = () => {
 
               {/* Description */}
               <div className="grid gap-2">
-                <label className="text-muted-foreground text-xs">
-                  Description
-                </label>
+                <div className="flex items-center justify-between">
+                  <label className="text-muted-foreground text-xs">
+                    Description
+                  </label>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    disabled={aiLoading}
+                    onClick={handleGenerateWithAi}
+                    className="h-7 gap-1.5 text-xs"
+                  >
+                    <Sparkles className="text-primary h-3.5 w-3.5" />
+                    {aiLoading ? "Generating..." : "Generate with AI"}
+                  </Button>
+                </div>
                 <Textarea
                   {...register("description")}
                   placeholder="Enter product description"

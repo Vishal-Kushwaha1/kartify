@@ -1,7 +1,15 @@
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
-import { Heart, ShoppingCart, Loader2 } from "lucide-react";
+import { useEffect, useState } from "react";
+import { Heart, ShoppingCart, Loader2, Scale } from "lucide-react";
+import { toast } from "sonner";
+import { optimizeImageUrl } from "@/lib/utils";
+import {
+  COMPARE_EVENT,
+  getCompareList,
+  toggleCompareProduct,
+} from "@/lib/compareStore";
 import {
   Carousel,
   CarouselContent,
@@ -41,6 +49,28 @@ const ProductCard = ({
   const inStock = item.stock !== undefined ? item.stock > 0 : true;
 
   const { data: user } = useGetUserQuery();
+  const [isCompared, setIsCompared] = useState(() =>
+    getCompareList().some((p) => p.id === item.id),
+  );
+
+  useEffect(() => {
+    const sync = () =>
+      setIsCompared(getCompareList().some((p) => p.id === item.id));
+    window.addEventListener(COMPARE_EVENT, sync);
+    return () => window.removeEventListener(COMPARE_EVENT, sync);
+  }, [item.id]);
+
+  const handleCompareClick = (e: React.MouseEvent) => {
+    e.stopPropagation();
+    const res = toggleCompareProduct(item);
+    if (res.limitReached) {
+      toast.warning("You can compare up to 3 products at a time");
+      return;
+    }
+    toast.success(
+      res.added ? "Added to compare list" : "Removed from compare list",
+    );
+  };
 
   return (
     <Card
@@ -59,8 +89,13 @@ const ProductCard = ({
                 <CarouselItem key={idx}>
                   <div className="flex h-64 w-full items-center justify-center">
                     <img
-                      src={img}
+                      src={optimizeImageUrl(img, 500)}
                       alt={item.name}
+                      loading="lazy"
+                      onError={(e) => {
+                        (e.currentTarget as HTMLImageElement).style.display =
+                          "none";
+                      }}
                       className="h-full w-full transform object-cover transition-transform duration-700 group-hover:scale-105"
                     />
                   </div>
@@ -79,21 +114,35 @@ const ProductCard = ({
             No image available
           </div>
         )}
-        {/* Floating Wishlist Button */}
-        {user && (
+        {/* Floating Wishlist & Compare Buttons */}
+        <div className="absolute top-4 right-4 z-10 flex flex-col gap-2">
+          {user && (
+            <button
+              onClick={(e) => onWishlistToggle(e, item.id)}
+              title="Toggle Wishlist"
+              className="bg-background/60 border-border/50 hover:bg-background rounded-full border p-2.5 shadow-sm backdrop-blur-md transition-colors"
+            >
+              <Heart
+                className={`h-4 w-4 transition-colors ${
+                  wishlistIds.has(item.id)
+                    ? "fill-rose-500 text-rose-500"
+                    : "text-foreground"
+                }`}
+              />
+            </button>
+          )}
           <button
-            onClick={(e) => onWishlistToggle(e, item.id)}
-            className="bg-background/60 border-border/50 hover:bg-background absolute top-4 right-4 z-10 rounded-full border p-2.5 shadow-sm backdrop-blur-md transition-colors"
+            onClick={handleCompareClick}
+            title="Compare Product"
+            className={`border-border/50 rounded-full border p-2.5 shadow-sm backdrop-blur-md transition-colors ${
+              isCompared
+                ? "bg-primary text-primary-foreground"
+                : "bg-background/60 hover:bg-background text-foreground"
+            }`}
           >
-            <Heart
-              className={`h-4 w-4 transition-colors ${
-                wishlistIds.has(item.id)
-                  ? "fill-rose-500 text-rose-500"
-                  : "text-foreground"
-              }`}
-            />
+            <Scale className="h-4 w-4" />
           </button>
-        )}
+        </div>
         {/* Badges */}
         <div className="absolute top-4 left-4 z-10 flex flex-col gap-1.5">
           {!inStock && (

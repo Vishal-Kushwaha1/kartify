@@ -12,14 +12,86 @@ import {
   XCircle,
   Briefcase,
   IdCard,
+  MapPin,
+  Pencil,
+  Trash2,
+  Check,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
+import { useState } from "react";
 import { useNavigate } from "react-router-dom";
-import { useGetUserQuery } from "@/redux/user/userApi";
+import { useGetUserQuery, userApi } from "@/redux/user/userApi";
+import {
+  useDeleteAddressMutation,
+  useGetAddressQuery,
+  useSetDefaultAddressMutation,
+} from "@/redux/address/addressApi";
+import { useDispatch } from "react-redux";
+import { api } from "@/utils/Axios";
+import { toast } from "sonner";
 
 export const User = () => {
   const { data: user, isLoading } = useGetUserQuery();
+  const { data: addresses = [] } = useGetAddressQuery(undefined, {
+    skip: !user,
+  });
+  const [deleteAddress] = useDeleteAddressMutation();
+  const [setDefaultAddress] = useSetDefaultAddressMutation();
+  const dispatch = useDispatch();
   const navigate = useNavigate();
+
+  const [editing, setEditing] = useState(false);
+  const [editName, setEditName] = useState("");
+  const [editPhone, setEditPhone] = useState("");
+  const [saving, setSaving] = useState(false);
+
+  const startEdit = () => {
+    if (!user) return;
+    setEditName(user.name || "");
+    setEditPhone(user.phone || "");
+    setEditing(true);
+  };
+
+  const handleSaveProfile = async (e: React.FormEvent) => {
+    e.preventDefault();
+    try {
+      setSaving(true);
+      await api.patch(
+        "/user/profile",
+        { name: editName, phone: editPhone },
+        { withCredentials: true },
+      );
+      dispatch(userApi.util.invalidateTags(["User"]));
+      toast.success("Profile updated");
+      setEditing(false);
+    } catch (err: unknown) {
+      const msg =
+        (err as { response?: { data?: { message?: string } } })?.response?.data
+          ?.message || "Failed to update profile";
+      toast.error(msg);
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleSetDefaultAddress = async (id: string) => {
+    try {
+      await setDefaultAddress(id).unwrap();
+      toast.success("Default address updated");
+    } catch {
+      toast.error("Failed to update default address");
+    }
+  };
+
+  const handleDeleteAddress = async (id: string) => {
+    try {
+      await deleteAddress(id).unwrap();
+      toast.success("Address deleted");
+    } catch {
+      toast.error("Failed to delete address (it may be used in an order)");
+    }
+  };
 
   if (isLoading) {
     return (
@@ -70,8 +142,9 @@ export const User = () => {
         {/* Profile Header Card */}
         <Card className="border-border/50 bg-background/60 overflow-hidden shadow-lg backdrop-blur-xl">
           {/* Banner */}
-          <div className="from-primary/80 via-primary to-primary/60 relative h-32 w-full bg-linear-to-r sm:h-48">
-            <div className="absolute inset-0 bg-[url('https://www.transparenttextures.com/patterns/cubes.png')] opacity-10 mix-blend-overlay"></div>
+          <div className="from-primary/80 via-primary to-primary/60 relative h-32 w-full overflow-hidden bg-linear-to-r sm:h-48">
+            <div className="absolute -top-10 -right-10 h-44 w-44 rounded-full bg-white/15 blur-2xl" />
+            <div className="absolute -bottom-10 left-10 h-36 w-36 rounded-full bg-white/10 blur-2xl" />
           </div>
 
           <CardContent className="relative px-6 pb-8 sm:px-10">
@@ -109,10 +182,56 @@ export const User = () => {
                 </div>
               </div>
 
-              <Button onClick={() => navigate("/add-address")}>
-                Add Address
-              </Button>
+              <div className="flex flex-wrap gap-2">
+                <Button variant="outline" onClick={startEdit}>
+                  <Pencil className="mr-2 h-4 w-4" />
+                  Edit Profile
+                </Button>
+                <Button onClick={() => navigate("/add-address")}>
+                  Add Address
+                </Button>
+              </div>
             </div>
+
+            {editing && (
+              <form
+                onSubmit={handleSaveProfile}
+                className="bg-muted/30 mt-6 grid gap-4 rounded-2xl border p-4 sm:grid-cols-3 sm:items-end"
+              >
+                <div className="space-y-1.5">
+                  <label className="text-muted-foreground text-xs font-medium">
+                    Full Name
+                  </label>
+                  <Input
+                    value={editName}
+                    onChange={(e) => setEditName(e.target.value)}
+                    required
+                  />
+                </div>
+                <div className="space-y-1.5">
+                  <label className="text-muted-foreground text-xs font-medium">
+                    Phone Number (10 digits)
+                  </label>
+                  <Input
+                    value={editPhone}
+                    onChange={(e) => setEditPhone(e.target.value)}
+                    placeholder="9876543210"
+                  />
+                </div>
+                <div className="flex gap-2">
+                  <Button type="submit" disabled={saving}>
+                    {saving ? "Saving..." : "Save"}
+                  </Button>
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    onClick={() => setEditing(false)}
+                  >
+                    Cancel
+                  </Button>
+                </div>
+              </form>
+            )}
           </CardContent>
         </Card>
 
@@ -240,6 +359,77 @@ export const User = () => {
             </CardContent>
           </Card>
         </div>
+
+        {/* Saved Addresses */}
+        <Card className="border-border/50 bg-background/50 shadow-md backdrop-blur-sm">
+          <CardContent className="p-6">
+            <div className="mb-6 flex items-center justify-between">
+              <h3 className="flex items-center gap-2 text-lg font-semibold">
+                <MapPin className="text-primary h-5 w-5" />
+                Saved Addresses ({addresses.length})
+              </h3>
+              <Button
+                size="sm"
+                variant="outline"
+                onClick={() => navigate("/add-address")}
+              >
+                + Add New
+              </Button>
+            </div>
+
+            {addresses.length === 0 ? (
+              <p className="text-muted-foreground text-sm">
+                No saved addresses yet. Add one for faster checkout.
+              </p>
+            ) : (
+              <div className="grid gap-4 sm:grid-cols-2">
+                {addresses.map((addr) => (
+                  <div
+                    key={addr.id}
+                    className="bg-background flex flex-col justify-between gap-3 rounded-xl border p-4"
+                  >
+                    <div className="space-y-1">
+                      <div className="flex items-center justify-between">
+                        <p className="font-semibold">{addr.name}</p>
+                        {addr.isDefault && (
+                          <Badge variant="secondary" className="text-[10px]">
+                            Default
+                          </Badge>
+                        )}
+                      </div>
+                      <p className="text-muted-foreground text-xs">
+                        {addr.recipientName} • {addr.phone}
+                      </p>
+                      <p className="text-muted-foreground text-xs leading-relaxed">
+                        {addr.address}, {addr.city}, {addr.state}{" "}
+                        {addr.postalCode}, {addr.country}
+                      </p>
+                    </div>
+                    <div className="flex items-center gap-2 pt-2">
+                      {!addr.isDefault && (
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          onClick={() => handleSetDefaultAddress(addr.id)}
+                        >
+                          <Check className="mr-1 h-3.5 w-3.5" /> Set Default
+                        </Button>
+                      )}
+                      <Button
+                        size="sm"
+                        variant="ghost"
+                        className="text-destructive hover:bg-destructive/10 ml-auto"
+                        onClick={() => handleDeleteAddress(addr.id)}
+                      >
+                        <Trash2 className="h-4 w-4" />
+                      </Button>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </CardContent>
+        </Card>
       </div>
     </div>
   );

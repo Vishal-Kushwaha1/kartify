@@ -15,3 +15,4 @@ export * from "./user.js";
 export * from "./verification.js";
 export * from "./wishlist.js";
 export * from "./userActivity.js";
+export * from "./supportTicket.js";

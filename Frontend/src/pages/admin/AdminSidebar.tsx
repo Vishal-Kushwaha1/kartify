@@ -5,6 +5,9 @@ import {
   Users,
   Clock,
   ShoppingCart,
+  Tag,
+  LifeBuoy,
+  Boxes,
   LogOut,
   Moon,
   Sun,
@@ -40,6 +43,21 @@ const sidebarLinks = [
     title: "Orders",
     icon: ShoppingCart,
     href: "/admin/orders",
+  },
+  {
+    title: "Products",
+    icon: Boxes,
+    href: "/admin/products",
+  },
+  {
+    title: "Coupons",
+    icon: Tag,
+    href: "/admin/coupons",
+  },
+  {
+    title: "Support",
+    icon: LifeBuoy,
+    href: "/admin/support",
   },
 ];
 

@@ -4,11 +4,14 @@ import {
   blockUser,
   getAllOrders,
   getAllPendingSellers,
+  getAllProductsAdmin,
   getAllSellers,
   getAllUsers,
   getSellerById,
   getUserById,
   makeSellerVerified,
+  rejectSeller,
+  toggleProductAdmin,
   unBlockSeller,
   unBlockUser,
   getOrderById,
@@ -31,9 +34,12 @@ router.get("/orders/:id", getOrderById);
 router.put("/orders/:id/status", updateOrderStatus);
 
 router.put("/seller/:id", makeSellerVerified);
+router.put("/seller/:id/reject", rejectSeller);
 router.put("/seller/ban/:id", blockSeller);
 router.put("/seller/unban/:id", unBlockSeller);
 router.put("/user/ban/:id", blockUser);
 router.put("/user/unban/:id", unBlockUser);
+router.get("/products", getAllProductsAdmin);
+router.patch("/products/:id/toggle", toggleProductAdmin);
 
 export default router;

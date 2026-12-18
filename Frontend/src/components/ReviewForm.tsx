@@ -11,7 +11,11 @@ import { api } from "@/utils/Axios";
 import { useParams } from "react-router-dom";
 import { useGetUserQuery } from "@/redux/user/userApi";
 
-export const ReviewForm = () => {
+export const ReviewForm = ({
+  onReviewAdded,
+}: {
+  onReviewAdded?: () => void;
+}) => {
   const [rating, setRating] = useState(0);
 
   const { data: user } = useGetUserQuery();
@@ -41,6 +45,7 @@ export const ReviewForm = () => {
       );
       reset();
       setRating(0);
+      onReviewAdded?.();
 
       toast.success("Thanks for sharing your experience");
     } catch (error) {

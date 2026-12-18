@@ -6,7 +6,8 @@ import { Card, CardContent, CardFooter } from "@/components/ui/card.tsx";
 import { Button } from "@/components/ui/button.tsx";
 import { Badge } from "@/components/ui/badge.tsx";
 import { Link, useNavigate } from "react-router-dom";
-import { Plus, Edit, Eye, PackageOpen, Tag, MoreVertical } from "lucide-react";
+import { Plus, Edit, Eye, PackageOpen, Tag, MoreVertical, Minus } from "lucide-react";
+import { toast } from "sonner";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -35,6 +36,28 @@ const Products = () => {
   useEffect(() => {
     fetchProducts();
   }, [fetchProducts]);
+
+  const handleQuickStock = async (
+    e: React.MouseEvent,
+    productId: string,
+    newStock: number,
+  ) => {
+    e.stopPropagation();
+    if (newStock < 0) return;
+    try {
+      await api.patch(
+        `/products/${productId}/stock`,
+        { stock: newStock },
+        { withCredentials: true },
+      );
+      setProducts((prev) =>
+        prev.map((p) => (p.id === productId ? { ...p, stock: newStock } : p)),
+      );
+      toast.success(`Stock updated to ${newStock}`);
+    } catch {
+      toast.error("Failed to update stock");
+    }
+  };
 
   if (loading) {
     return <LoadingPage />;
@@ -170,7 +193,7 @@ const Products = () => {
                   {product.name}
                 </h3>
                 <span className="text-primary shrink-0 text-lg font-bold">
-                  {product.price?.toFixed(2)}
+                  ₹{Number(product.price).toLocaleString("en-IN")}
                 </span>
               </div>
 
@@ -193,14 +216,45 @@ const Products = () => {
             </CardContent>
 
             {/* Footer Actions */}
-            <CardFooter className="bg-background mt-4 flex gap-2 rounded-b-3xl border-t p-4 pt-2 pb-2">
+            <CardFooter
+              onClick={(e) => e.stopPropagation()}
+              className="bg-background mt-auto flex items-center justify-between gap-2 rounded-b-3xl border-t p-4"
+            >
+              <div className="flex items-center gap-1">
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="icon"
+                  className="h-9 w-9 rounded-full"
+                  disabled={product.stock <= 0}
+                  onClick={(e) =>
+                    handleQuickStock(e, product.id, product.stock - 1)
+                  }
+                >
+                  <Minus className="h-3.5 w-3.5" />
+                </Button>
+                <span className="min-w-8 text-center text-xs font-semibold">
+                  {product.stock}
+                </span>
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="icon"
+                  className="h-9 w-9 rounded-full"
+                  onClick={(e) =>
+                    handleQuickStock(e, product.id, product.stock + 1)
+                  }
+                >
+                  <Plus className="h-3.5 w-3.5" />
+                </Button>
+              </div>
               <Button
                 variant="outline"
-                className="hover:bg-primary/10 hover:text-primary hover:border-primary/20 h-10 w-full rounded-full text-sm transition-colors"
+                className="hover:bg-primary/10 hover:text-primary hover:border-primary/20 h-9 flex-1 rounded-full text-sm transition-colors"
                 asChild
               >
                 <Link to={`/seller/product/${product.id}/edit`}>
-                  <Edit className="mr-2 h-4 w-4" /> Edit
+                  <Edit className="mr-1.5 h-3.5 w-3.5" /> Edit
                 </Link>
               </Button>
             </CardFooter>

@@ -4,9 +4,15 @@ import { Receipt } from "lucide-react";
 
 type Props = {
   cart: CartData[];
+  discountAmount?: number;
+  couponCode?: string | null;
 };
 
-export const PaymentSummary = ({ cart }: Props) => {
+export const PaymentSummary = ({
+  cart,
+  discountAmount = 0,
+  couponCode,
+}: Props) => {
   // subtotal
   const rawSubTotal =
     cart.reduce((acc, item) => {
@@ -16,15 +22,17 @@ export const PaymentSummary = ({ cart }: Props) => {
     }, 0) || 0;
 
   const subTotal = Number(rawSubTotal.toFixed(2));
+  const safeDiscount = Math.min(discountAmount, subTotal);
+  const discountedSubTotal = Math.max(subTotal - safeDiscount, 0);
 
   // delivery fee
   const deliveryFee = subTotal > 400 ? 0 : 60;
 
   // gst
-  const gst = Number((subTotal * 0.18).toFixed(2));
+  const gst = Number((discountedSubTotal * 0.18).toFixed(2));
 
   // total
-  const total = Number((subTotal + gst + deliveryFee).toFixed(2));
+  const total = Number((discountedSubTotal + gst + deliveryFee).toFixed(2));
 
   return (
     <Card className="bg-background/80 relative overflow-hidden rounded-3xl border-none p-6 shadow-sm backdrop-blur-sm">
@@ -50,6 +58,16 @@ export const PaymentSummary = ({ cart }: Props) => {
             ₹{subTotal.toLocaleString("en-IN")}
           </span>
         </div>
+        {safeDiscount > 0 && (
+          <div className="flex items-center justify-between rounded-xl bg-emerald-500/10 p-3">
+            <span className="font-medium text-emerald-700 dark:text-emerald-400">
+              Coupon {couponCode ? `(${couponCode})` : ""}
+            </span>
+            <span className="font-bold text-emerald-700 dark:text-emerald-400">
+              -₹{safeDiscount.toLocaleString("en-IN")}
+            </span>
+          </div>
+        )}
         <div className="bg-muted/30 flex items-center justify-between rounded-xl p-3">
           <span className="text-muted-foreground font-medium">GST (18%)</span>
           <span className="text-foreground font-bold">

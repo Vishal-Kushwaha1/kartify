@@ -33,6 +33,7 @@ router.get("/seller/order/:orderId", isSeller, getSellerOrderById);
 router.put("/seller/order/:orderId/status", isSeller, updateSellerOrderStatus);
 
 router.post("/cash", createCodOrder);
+router.post("/cancel", cancelOrder);
 
 router.post("/razorpay/create", createRazorpayOrder);
 router.post("/razorpay/verify", verifyRazorpayPayment);

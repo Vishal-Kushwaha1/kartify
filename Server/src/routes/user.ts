@@ -1,5 +1,10 @@
 import express from "express";
-import { applyForSeller, getSellerById } from "../controllers/user.js";
+import {
+  applyForSeller,
+  getSellerById,
+  updateProfile,
+  updateSellerStore,
+} from "../controllers/user.js";
 import {
   attachUserSession,
   isEmailVerified,
@@ -22,6 +27,8 @@ router.post(
   applyForSeller,
 );
 
+router.patch("/profile", attachUserSession, isUserActive, updateProfile);
 router.get("/store", attachUserSession, isSeller, getSellerById);
+router.patch("/store", attachUserSession, isSeller, updateSellerStore);
 
 export default router;

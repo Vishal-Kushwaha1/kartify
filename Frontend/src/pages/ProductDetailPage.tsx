@@ -1,6 +1,6 @@
 import type { Product, Review as ReviewProps, User } from "@/types/type";
 import { api } from "@/utils/Axios";
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { useNavigate, useParams } from "react-router-dom";
 import {
   Carousel,
@@ -20,14 +20,23 @@ import {
   CheckCircle2,
   Hash,
   Package,
+  Scale,
+  Sparkles,
   Star,
   Store,
   XCircle,
 } from "lucide-react";
+import { toggleCompareProduct } from "@/lib/compareStore";
+import { optimizeImageUrl } from "@/lib/utils";
 import { ReviewForm } from "@/components/ReviewForm";
 import { Review } from "@/components/Review";
 import { toast } from "sonner";
-import { useWishlistActions } from "@/hooks/useWishlistActions.ts";
+import { addRecentlyViewed } from "@/lib/recentlyViewed";
+import {
+  useAddItemToWishlistMutation,
+  useFetchWishlistQuery,
+  useRemoveItemFromWishlistMutation,
+} from "@/redux/wishlist/wishlistApi";
 import { useGetUserQuery } from "@/redux/user/userApi";
 import {
   useAddToCartMutation,
@@ -41,6 +50,11 @@ export const ProductDetailPage = () => {
   const [reviews, setReviews] = useState<ReviewPropsData[]>([]);
   const [loading, setLoading] = useState<boolean>(true);
   const [reviewLoading, setReviewLoading] = useState<boolean>(true);
+  const [reviewSummary, setReviewSummary] = useState<{
+    verdict: string;
+    pros: string[];
+    cons: string[];
+  } | null>(null);
   const [cartLoading, setCartLoading] = useState<boolean>(false);
   const navigate = useNavigate();
 
@@ -49,20 +63,48 @@ export const ProductDetailPage = () => {
   const [addToCart] = useAddToCartMutation();
   const { id } = useParams();
 
+  const { data: wishlistData } = useFetchWishlistQuery(undefined, {
+    skip: !user,
+  });
+  const [addItemToWishlist] = useAddItemToWishlistMutation();
+  const [removeItemFromWishlist] = useRemoveItemFromWishlistMutation();
+
   const isInCart = cart?.some(
     (item) => item.cart_item.productId === product?.id,
   );
-  const { handleWishlistToggle } = useWishlistActions();
+  const isInWishlist = useMemo(
+    () =>
+      Boolean(
+        product?.id &&
+          wishlistData?.some((w) => w.wishlist.productId === product.id),
+      ),
+    [wishlistData, product?.id],
+  );
+
+  const handleWishlistToggle = async () => {
+    if (!product?.id) return;
+    try {
+      if (isInWishlist) {
+        await removeItemFromWishlist(product.id).unwrap();
+        toast.success("Removed from wishlist");
+      } else {
+        await addItemToWishlist(product.id).unwrap();
+        toast.success("Item added to wishlist");
+      }
+    } catch {
+      toast.error("Wishlist error");
+    }
+  };
 
   const handleButtonCLick = async () => {
     if (isInCart) {
       navigate("/checkout");
-    } else {
+    } else if (product?.id) {
       try {
         setCartLoading(true);
-        await addToCart({ productId: product?.id }).unwrap();
+        await addToCart(product.id).unwrap();
         toast.success("Item added to cart");
-      } catch (error) {
+      } catch {
         toast.error("Failed to add item");
       } finally {
         setCartLoading(false);
@@ -70,12 +112,36 @@ export const ProductDetailPage = () => {
     }
   };
 
+  const fetchReviews = useCallback(async () => {
+    try {
+      setReviewLoading(true);
+      const result = await api.get(`/review/${id}`);
+      const list = result.data.data || [];
+      setReviews(list);
+      if (list.length >= 2) {
+        api
+          .get(`/ai/review-summary/${id}`)
+          .then((res) => {
+            if (res.data?.data) setReviewSummary(res.data.data);
+          })
+          .catch(() => {});
+      }
+    } catch {
+      console.error("unable to load reviews");
+    } finally {
+      setReviewLoading(false);
+    }
+  }, [id]);
+
   useEffect(() => {
     const fetchProduct = async () => {
       try {
         setLoading(true);
         const result = await api.get(`/products/${id}`);
         setProduct(result.data.data);
+        if (result.data.data) {
+          addRecentlyViewed(result.data.data);
+        }
         if (user) {
           await api.post(
             `/recommendation/track`,
@@ -90,21 +156,9 @@ export const ProductDetailPage = () => {
       }
     };
 
-    const fetchReviews = async () => {
-      try {
-        setReviewLoading(true);
-        const result = await api.get(`/review/${id}`);
-        setReviews(result.data.data);
-      } catch (error) {
-        console.error("unable to load reviews");
-      } finally {
-        setReviewLoading(false);
-      }
-    };
-
     fetchProduct();
     fetchReviews();
-  }, [user, id]);
+  }, [user, id, fetchReviews]);
 
   const images = product?.image ?? [];
   const categories = product?.category ?? [];
@@ -198,7 +252,7 @@ export const ProductDetailPage = () => {
                       <Card className="bg-background overflow-hidden rounded-xl border shadow-none">
                         <CardContent className="flex aspect-square items-center justify-center p-6">
                           <img
-                            src={img}
+                            src={optimizeImageUrl(img, 900)}
                             alt={product.name}
                             className="h-full w-full rounded-lg object-contain"
                           />
@@ -255,6 +309,16 @@ export const ProductDetailPage = () => {
                 <h1 className="text-2xl font-medium tracking-tight">
                   {product.name || "Product Name"}
                 </h1>
+                <div className="mt-3 flex flex-wrap items-baseline gap-3">
+                  <span className="text-primary text-3xl font-extrabold tracking-tight">
+                    ₹{Number(product.price).toLocaleString("en-IN")}
+                  </span>
+                  <span className="text-muted-foreground text-xs">
+                    {Number(product.price) > 400
+                      ? "Free Delivery • Inclusive of taxes"
+                      : "+ ₹60 delivery (Free above ₹400)"}
+                  </span>
+                </div>
                 <p className="text-muted-foreground mt-3 text-sm leading-6">
                   {product.description || "No description available."}
                 </p>
@@ -338,16 +402,47 @@ export const ProductDetailPage = () => {
                   </div>
                 </div>
               </div>
-              {user && (
-                <div className="grid gap-3 border-t pt-6 sm:grid-cols-2">
-                  <Button onClick={(e) => handleWishlistToggle(e, product.id)}>
-                    Add to Wishlist
-                  </Button>
-                  <Button onClick={handleButtonCLick} disabled={cartLoading}>
-                    {isInCart ? "Checkout" : "Add to Cart"}
-                  </Button>
-                </div>
-              )}
+              <div className="flex flex-wrap gap-3 border-t pt-6">
+                <Button
+                  variant="outline"
+                  onClick={() => {
+                    const res = toggleCompareProduct(product);
+                    if (res.limitReached) {
+                      toast.warning("You can compare up to 3 products");
+                    } else {
+                      toast.success(
+                        res.added
+                          ? "Added to compare"
+                          : "Removed from compare",
+                      );
+                    }
+                  }}
+                >
+                  <Scale className="mr-2 h-4 w-4" /> Compare
+                </Button>
+                {user && (
+                  <>
+                    <Button
+                      variant={isInWishlist ? "secondary" : "outline"}
+                      onClick={handleWishlistToggle}
+                      className="flex-1"
+                    >
+                      {isInWishlist ? "In Wishlist" : "Add to Wishlist"}
+                    </Button>
+                    <Button
+                      onClick={handleButtonCLick}
+                      disabled={cartLoading || (!isInCart && stock <= 0)}
+                      className="flex-1"
+                    >
+                      {isInCart
+                        ? "Checkout"
+                        : stock <= 0
+                          ? "Out of Stock"
+                          : "Add to Cart"}
+                    </Button>
+                  </>
+                )}
+              </div>
             </div>
           </Card>
         </div>
@@ -356,7 +451,7 @@ export const ProductDetailPage = () => {
         <div className="grid gap-6 lg:grid-cols-[1.1fr_0.9fr]">
           {/* Review Form */}
           <div>
-            <ReviewForm />
+            <ReviewForm onReviewAdded={fetchReviews} />
           </div>
 
           {/* Reviews List */}
@@ -403,6 +498,39 @@ export const ProductDetailPage = () => {
             </div>
 
             <div className="space-y-3">
+              {reviewSummary && (
+                <div className="bg-primary/5 border-primary/20 space-y-2 rounded-xl border p-4">
+                  <p className="text-primary flex items-center gap-1.5 text-xs font-semibold uppercase">
+                    <Sparkles className="h-3.5 w-3.5" /> AI Review Insights
+                  </p>
+                  <p className="text-foreground text-sm font-medium">
+                    {reviewSummary.verdict}
+                  </p>
+                  <div className="grid gap-2 pt-1 text-xs sm:grid-cols-2">
+                    {reviewSummary.pros?.length > 0 && (
+                      <div>
+                        <p className="font-semibold text-emerald-600">Pros</p>
+                        <ul className="text-muted-foreground list-disc pl-4">
+                          {reviewSummary.pros.map((pro, i) => (
+                            <li key={i}>{pro}</li>
+                          ))}
+                        </ul>
+                      </div>
+                    )}
+                    {reviewSummary.cons?.length > 0 && (
+                      <div>
+                        <p className="font-semibold text-rose-600">Cons</p>
+                        <ul className="text-muted-foreground list-disc pl-4">
+                          {reviewSummary.cons.map((con, i) => (
+                            <li key={i}>{con}</li>
+                          ))}
+                        </ul>
+                      </div>
+                    )}
+                  </div>
+                </div>
+              )}
+
               {reviewLoading ? (
                 <div className="space-y-3">
                   {Array.from({ length: 2 }).map((_, i) => (

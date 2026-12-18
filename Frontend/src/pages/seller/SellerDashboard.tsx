@@ -14,22 +14,27 @@ import {
   Plus,
   ArrowRight,
   Activity,
+  IndianRupee,
+  ShoppingBag,
 } from "lucide-react";
 import { api } from "@/utils/Axios.tsx";
-import type { Product } from "@/types/type.ts";
+import type { Order, Product } from "@/types/type.ts";
 
 export const SellerDashboard = () => {
   const [products, setProducts] = useState<Product[]>([]);
+  const [orders, setOrders] = useState<Order[]>([]);
   const [loading, setLoading] = useState(true);
 
   const fetchStats = useCallback(async () => {
     try {
-      const result = await api.get("/products/seller", {
-        withCredentials: true,
-      });
-      setProducts(result.data?.data || []);
+      const [prodRes, orderRes] = await Promise.all([
+        api.get("/products/seller", { withCredentials: true }),
+        api.get("/order/seller/order", { withCredentials: true }),
+      ]);
+      setProducts(prodRes.data?.data || []);
+      setOrders(orderRes.data?.data || []);
     } catch (error) {
-      console.error("Failed to fetch products for dashboard", error);
+      console.error("Failed to fetch dashboard stats", error);
     } finally {
       setLoading(false);
     }
@@ -45,6 +50,23 @@ export const SellerDashboard = () => {
     (p) => p.stock > 0 && p.stock <= 5,
   ).length;
   const outOfStockProducts = products.filter((p) => p.stock === 0).length;
+
+  const totalRevenue = orders
+    .filter((o) => o.status !== "cancelled" && o.status !== "returned")
+    .reduce((sum, o) => {
+      const itemsSum =
+        o.items?.reduce(
+          (s, i) => s + Number(i.price) * Number(i.quantity),
+          0,
+        ) ?? 0;
+      return sum + itemsSum;
+    }, 0);
+  const pendingOrders = orders.filter(
+    (o) =>
+      o.status === "pending" ||
+      o.status === "confirmed" ||
+      o.status === "processing",
+  ).length;
 
   return (
     <div className="animate-in fade-in slide-in-from-bottom-4 container mx-auto max-w-7xl px-4 py-8 duration-700">
@@ -74,6 +96,47 @@ export const SellerDashboard = () => {
             </Link>
           </Button>
         </div>
+      </div>
+
+      {/* Revenue & Orders Strip */}
+      <div className="mb-6 grid grid-cols-1 gap-6 sm:grid-cols-2">
+        <Card className="bg-muted/10 rounded-3xl border-transparent transition-shadow hover:shadow-lg">
+          <CardHeader className="flex flex-row items-center justify-between pb-2">
+            <CardTitle className="text-muted-foreground text-sm font-medium">
+              Store Revenue
+            </CardTitle>
+            <div className="flex h-10 w-10 items-center justify-center rounded-full bg-emerald-100 text-emerald-600 shadow-sm">
+              <IndianRupee className="h-5 w-5" />
+            </div>
+          </CardHeader>
+          <CardContent>
+            <div className="text-3xl font-bold">
+              {loading ? "-" : `₹${totalRevenue.toLocaleString("en-IN")}`}
+            </div>
+            <p className="text-muted-foreground mt-1 text-xs">
+              From {orders.length} order{orders.length !== 1 ? "s" : ""}
+            </p>
+          </CardContent>
+        </Card>
+
+        <Card className="bg-muted/10 rounded-3xl border-transparent transition-shadow hover:shadow-lg">
+          <CardHeader className="flex flex-row items-center justify-between pb-2">
+            <CardTitle className="text-muted-foreground text-sm font-medium">
+              Pending Fulfillment
+            </CardTitle>
+            <div className="flex h-10 w-10 items-center justify-center rounded-full bg-indigo-100 text-indigo-600 shadow-sm">
+              <ShoppingBag className="h-5 w-5" />
+            </div>
+          </CardHeader>
+          <CardContent>
+            <div className="text-3xl font-bold">
+              {loading ? "-" : pendingOrders}
+            </div>
+            <p className="text-muted-foreground mt-1 text-xs">
+              Orders awaiting shipment
+            </p>
+          </CardContent>
+        </Card>
       </div>
 
       {/* Stats Grid */}
@@ -220,7 +283,7 @@ export const SellerDashboard = () => {
                     </div>
                     <div className="shrink-0 text-right">
                       <p className="text-primary text-sm font-bold">
-                        ${product.price?.toFixed(2)}
+                        ₹{product.price?.toLocaleString("en-IN")}
                       </p>
                       <p className="text-muted-foreground text-xs">
                         Stock: {product.stock}

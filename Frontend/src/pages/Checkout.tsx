@@ -10,10 +10,12 @@ import {
   CardTitle,
   CardDescription,
 } from "@/components/ui/card";
+import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { RadioGroup, RadioGroupItem } from "@/components/ui/radio-group";
+import type { Discount } from "@/types/type";
 import { api } from "@/utils/Axios";
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { toast } from "sonner";
 import { useNavigate } from "react-router-dom";
 import {
@@ -22,6 +24,9 @@ import {
   CreditCard,
   Wallet,
   Banknote,
+  Tag,
+  X,
+  CheckCircle2,
 } from "lucide-react";
 import { useGetCartItemQuery, cartApi } from "@/redux/cart/cartApi";
 import { useGetAddressQuery } from "@/redux/address/addressApi";
@@ -38,15 +43,93 @@ export const Checkout = () => {
   const navigate = useNavigate();
   const [addressId, setAddressId] = useState<string | null>(null);
   const [loadingPayment, setLoadingPayment] = useState<boolean>(false);
+  const [couponInput, setCouponInput] = useState("");
+  const [appliedCoupon, setAppliedCoupon] = useState<{
+    code: string;
+    discountAmount: number;
+  } | null>(null);
+  const [applyingCoupon, setApplyingCoupon] = useState(false);
+  const [availableCoupons, setAvailableCoupons] = useState<Discount[]>([]);
   const dispatch = useDispatch();
 
   const { data: cart, isLoading: ItemLoading } = useGetCartItemQuery();
   const { data: addresses = [], isLoading: loadingAddress } =
     useGetAddressQuery();
 
-  if (cart && cart?.length < 1) {
-    navigate("/products");
-  }
+  const subTotal = useMemo(
+    () =>
+      Number(
+        (
+          cart?.reduce(
+            (acc, item) =>
+              acc +
+              Number(item.cart_item.quantity) * Number(item.cart_item.price),
+            0,
+          ) || 0
+        ).toFixed(2),
+      ),
+    [cart],
+  );
+
+  useEffect(() => {
+    if (cart && cart.length < 1) {
+      navigate("/products");
+    }
+  }, [cart, navigate]);
+
+  useEffect(() => {
+    if (!addressId && addresses.length > 0) {
+      const def = addresses.find((a) => a.isDefault) || addresses[0];
+      if (def) setAddressId(def.id);
+    }
+  }, [addresses, addressId]);
+
+  useEffect(() => {
+    const fetchActiveCoupons = async () => {
+      try {
+        const res = await api.get("/coupon/active", { withCredentials: true });
+        setAvailableCoupons(res.data?.data ?? []);
+      } catch {
+        // optional
+      }
+    };
+    fetchActiveCoupons();
+  }, []);
+
+  const handleApplyCoupon = async (codeOverride?: string) => {
+    const code = (codeOverride ?? couponInput).trim().toUpperCase();
+    if (!code) {
+      toast.error("Please enter a coupon code");
+      return;
+    }
+    try {
+      setApplyingCoupon(true);
+      const res = await api.post(
+        "/coupon/apply",
+        { code, subTotal },
+        { withCredentials: true },
+      );
+      const data = res.data?.data;
+      setAppliedCoupon({
+        code: data.coupon.code,
+        discountAmount: data.discountAmount,
+      });
+      setCouponInput(data.coupon.code);
+      toast.success(`Coupon ${data.coupon.code} applied!`);
+    } catch (error: unknown) {
+      const msg =
+        (error as { response?: { data?: { message?: string } } })?.response
+          ?.data?.message || "Invalid coupon";
+      toast.error(msg);
+    } finally {
+      setApplyingCoupon(false);
+    }
+  };
+
+  const handleRemoveCoupon = () => {
+    setAppliedCoupon(null);
+    setCouponInput("");
+  };
 
   const loadRazorpayScript = () => {
     return new Promise((resolve) => {
@@ -66,7 +149,11 @@ export const Checkout = () => {
     }
     try {
       setLoadingPayment(true);
-      await api.post("/order/cash", { addressId }, { withCredentials: true });
+      await api.post(
+        "/order/cash",
+        { addressId, couponCode: appliedCoupon?.code },
+        { withCredentials: true },
+      );
       dispatch(cartApi.util.invalidateTags(["Cart"]));
       toast.success("Order Placed successfully");
       navigate("/order-success");
@@ -93,7 +180,7 @@ export const Checkout = () => {
 
       const response = await api.post(
         "/order/razorpay/create",
-        { addressId },
+        { addressId, couponCode: appliedCoupon?.code },
         { withCredentials: true },
       );
       const { orderId, razorpayOrderId, amount, currency } = response.data.data;
@@ -156,7 +243,7 @@ export const Checkout = () => {
       setLoadingPayment(true);
       const response = await api.post(
         "/order/stripe/create",
-        { addressId },
+        { addressId, couponCode: appliedCoupon?.code },
         { withCredentials: true },
       );
       if (response.data.data && response.data.data.url) {
@@ -214,16 +301,27 @@ export const Checkout = () => {
           <div className="space-y-8">
             {/* Step 1: Delivery Address */}
             <Card className="bg-background/80 overflow-hidden rounded-3xl border-none shadow-sm backdrop-blur-sm">
-              <CardHeader className="border-border/50 bg-muted/20 border-b pb-4">
-                <CardTitle className="flex items-center gap-2 text-lg font-semibold">
-                  <div className="bg-primary/10 text-primary rounded-lg p-1.5">
-                    <MapPin className="h-4 w-4" />
-                  </div>
-                  Delivery Address
-                </CardTitle>
-                <CardDescription>
-                  Select where you'd like us to deliver your order.
-                </CardDescription>
+              <CardHeader className="border-border/50 bg-muted/20 flex flex-row items-center justify-between border-b pb-4">
+                <div>
+                  <CardTitle className="flex items-center gap-2 text-lg font-semibold">
+                    <div className="bg-primary/10 text-primary rounded-lg p-1.5">
+                      <MapPin className="h-4 w-4" />
+                    </div>
+                    1. Delivery Address
+                  </CardTitle>
+                  <CardDescription className="mt-1">
+                    Select where you'd like us to deliver your order.
+                  </CardDescription>
+                </div>
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  className="rounded-xl"
+                  onClick={() => navigate("/add-address")}
+                >
+                  + Add New
+                </Button>
               </CardHeader>
               <CardContent className="p-6">
                 {loadingAddress ? (
@@ -320,7 +418,7 @@ export const Checkout = () => {
                       <path d="M16 10a4 4 0 0 1-8 0" />
                     </svg>
                   </div>
-                  Order Items
+                  2. Review Order Items ({cart?.length || 0})
                 </CardTitle>
               </CardHeader>
               <CardContent className="space-y-4 p-6">
@@ -331,16 +429,104 @@ export const Checkout = () => {
             </Card>
           </div>
 
-          {/* Right Section - Payment & Summary */}
+          {/* Right Section - Coupon -> Summary -> Payment */}
           <div className="relative">
-            <div className="sticky top-24 space-y-8">
+            <div className="sticky top-24 space-y-6">
+              <Card className="bg-background/80 overflow-hidden rounded-3xl border-none shadow-sm backdrop-blur-sm">
+                <CardHeader className="border-border/50 bg-muted/20 border-b pb-4">
+                  <CardTitle className="flex items-center gap-2 text-lg font-semibold">
+                    <div className="bg-primary/10 text-primary rounded-lg p-1.5">
+                      <Tag className="h-4 w-4" />
+                    </div>
+                    Discount Coupon
+                  </CardTitle>
+                </CardHeader>
+                <CardContent className="space-y-3 p-6">
+                  {appliedCoupon ? (
+                    <div className="flex items-center justify-between rounded-xl border border-emerald-500/30 bg-emerald-500/10 p-3">
+                      <div className="flex items-center gap-2">
+                        <CheckCircle2 className="h-4 w-4 text-emerald-600" />
+                        <div>
+                          <p className="text-sm font-bold text-emerald-700 dark:text-emerald-400">
+                            {appliedCoupon.code}
+                          </p>
+                          <p className="text-xs text-emerald-600 dark:text-emerald-300">
+                            Saving ₹
+                            {appliedCoupon.discountAmount.toLocaleString(
+                              "en-IN",
+                            )}
+                          </p>
+                        </div>
+                      </div>
+                      <Button
+                        variant="ghost"
+                        size="icon"
+                        onClick={handleRemoveCoupon}
+                        className="h-8 w-8 rounded-full"
+                      >
+                        <X className="h-4 w-4" />
+                      </Button>
+                    </div>
+                  ) : (
+                    <div className="flex gap-2">
+                      <Input
+                        placeholder="Enter coupon code"
+                        value={couponInput}
+                        onChange={(e) =>
+                          setCouponInput(e.target.value.toUpperCase())
+                        }
+                        className="rounded-xl uppercase"
+                      />
+                      <Button
+                        type="button"
+                        onClick={() => handleApplyCoupon()}
+                        disabled={applyingCoupon || !couponInput.trim()}
+                        className="rounded-xl"
+                      >
+                        {applyingCoupon ? "..." : "Apply"}
+                      </Button>
+                    </div>
+                  )}
+
+                  {!appliedCoupon && availableCoupons.length > 0 && (
+                    <div className="space-y-1.5 pt-1">
+                      <p className="text-muted-foreground text-xs font-medium">
+                        Available coupons:
+                      </p>
+                      <div className="flex flex-wrap gap-1.5">
+                        {availableCoupons.slice(0, 4).map((c) => (
+                          <button
+                            key={c.id}
+                            type="button"
+                            onClick={() => handleApplyCoupon(c.code)}
+                            className="border-primary/30 bg-primary/5 hover:bg-primary/10 text-primary rounded-lg border border-dashed px-2.5 py-1 text-xs font-semibold transition-colors"
+                          >
+                            {c.code} (
+                            {c.discountType === "percentage"
+                              ? `${c.value}% OFF`
+                              : `₹${c.value} OFF`}
+                            )
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+                </CardContent>
+              </Card>
+
+              <PaymentSummary
+                cart={cart ?? []}
+                discountAmount={appliedCoupon?.discountAmount ?? 0}
+                couponCode={appliedCoupon?.code}
+              />
+
               <Card className="bg-background/80 overflow-hidden rounded-3xl border-none shadow-sm backdrop-blur-sm">
                 <CardHeader className="border-border/50 bg-muted/20 border-b pb-4">
                   <CardTitle className="flex items-center gap-2 text-lg font-semibold">
                     <div className="bg-primary/10 text-primary rounded-lg p-1.5">
                       <CreditCard className="h-4 w-4" />
                     </div>
-                    Payment Method
+                    3. Payment Method
                   </CardTitle>
                 </CardHeader>
                 <CardContent className="p-6">
@@ -377,8 +563,6 @@ export const Checkout = () => {
                   </div>
                 </CardContent>
               </Card>
-
-              <PaymentSummary cart={cart ?? []} />
             </div>
           </div>
         </div>

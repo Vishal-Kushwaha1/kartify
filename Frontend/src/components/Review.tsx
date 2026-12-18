@@ -1,7 +1,12 @@
 import type { Review as ReviewProps, User } from "@/types/type";
 import { BadgeCheck, Star } from "lucide-react";
+import { Badge } from "@/components/ui/badge";
 
-type ReviewPropsData = { review: ReviewProps; user: User };
+type ReviewPropsData = {
+  review: ReviewProps;
+  user: User;
+  isVerifiedPurchase?: boolean;
+};
 
 export const Review = ({ feedback }: { feedback: ReviewPropsData }) => {
   return (
@@ -15,11 +20,19 @@ export const Review = ({ feedback }: { feedback: ReviewPropsData }) => {
           </div>
 
           <div>
-            <div className="flex items-center gap-1">
+            <div className="flex items-center gap-1.5">
               <p className="text-sm font-medium">{feedback.user.name}</p>
               {/* Verified Badge */}
               {feedback.user.emailVerified && (
                 <BadgeCheck className="text-primary size-4" />
+              )}
+              {feedback.isVerifiedPurchase && (
+                <Badge
+                  variant="secondary"
+                  className="bg-emerald-500/10 text-[10px] font-semibold text-emerald-600"
+                >
+                  Verified Purchase
+                </Badge>
               )}
             </div>
             {/* Date */}

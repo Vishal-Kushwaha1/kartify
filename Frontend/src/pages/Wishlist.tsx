@@ -19,6 +19,10 @@ export const Wishlist = () => {
   const [moveToCart] = useMoveToCartMutation();
   const [loading, setLoading] = useState<boolean>(false);
   const [query, setQuery] = useState("");
+  const [inStockOnly, setInStockOnly] = useState(false);
+  const [sortBy, setSortBy] = useState<"default" | "price_asc" | "newest">(
+    "default",
+  );
 
   const totalValue = useMemo(() => {
     return wishlistItems.reduce((sum, item) => {
@@ -55,13 +59,36 @@ export const Wishlist = () => {
 
   const filteredItems = useMemo(() => {
     const normalizedQuery = query.trim().toLowerCase();
-    if (!normalizedQuery) return wishlistItems;
-    return wishlistItems.filter((item) =>
-      [item.product.name, item.product.description]
-        .filter(Boolean)
-        .some((value) => String(value).toLowerCase().includes(normalizedQuery)),
-    );
-  }, [query, wishlistItems]);
+    let list = wishlistItems;
+
+    if (normalizedQuery) {
+      list = list.filter((item) =>
+        [item.product.name, item.product.description]
+          .filter(Boolean)
+          .some((value) =>
+            String(value).toLowerCase().includes(normalizedQuery),
+          ),
+      );
+    }
+
+    if (inStockOnly) {
+      list = list.filter((item) => (item.product.stock ?? 0) > 0);
+    }
+
+    if (sortBy === "price_asc") {
+      list = [...list].sort(
+        (a, b) => Number(a.product.price ?? 0) - Number(b.product.price ?? 0),
+      );
+    } else if (sortBy === "newest") {
+      list = [...list].sort(
+        (a, b) =>
+          new Date(b.product.createdAt).getTime() -
+          new Date(a.product.createdAt).getTime(),
+      );
+    }
+
+    return list;
+  }, [query, wishlistItems, inStockOnly, sortBy]);
 
   return (
     <div className="bg-muted/40 px-6 py-10">
@@ -103,9 +130,30 @@ export const Wishlist = () => {
               />
             </div>
             <div className="flex items-center gap-2">
-              <Button variant="outline">In stock</Button>
-              <Button variant="outline">On sale</Button>
-              <Button variant="outline">Newest</Button>
+              <Button
+                variant={inStockOnly ? "default" : "outline"}
+                onClick={() => setInStockOnly((prev) => !prev)}
+              >
+                In stock
+              </Button>
+              <Button
+                variant={sortBy === "price_asc" ? "default" : "outline"}
+                onClick={() =>
+                  setSortBy((prev) =>
+                    prev === "price_asc" ? "default" : "price_asc",
+                  )
+                }
+              >
+                Lowest price
+              </Button>
+              <Button
+                variant={sortBy === "newest" ? "default" : "outline"}
+                onClick={() =>
+                  setSortBy((prev) => (prev === "newest" ? "default" : "newest"))
+                }
+              >
+                Newest
+              </Button>
             </div>
           </div>
         </div>
